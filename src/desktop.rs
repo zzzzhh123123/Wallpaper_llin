@@ -13,9 +13,8 @@ use windows::{
             EnumWindows, FindWindowExW, FindWindowW, GetParent, GetSystemMetrics,
             SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos,
             SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, GWL_STYLE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
             WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
-            WS_VISIBLE,
         },
     },
 };
@@ -107,13 +106,21 @@ pub unsafe fn attach_to_desktop(
             return Ok(None);
         }
 
+        // This initial version targets the primary display. Multi-monitor
+        // placement will be added after the first desktop test succeeds.
+        let width = GetSystemMetrics(SM_CXSCREEN);
+        let height = GetSystemMetrics(SM_CYSCREEN);
+        if width <= 0 || height <= 0 {
+            return Ok(None);
+        }
+
         // SetParent does not update WS_CHILD/WS_POPUP automatically.
         // Its return value can be NULL for the previous parent of a
         // top-level window, so verify the new parent separately.
         let _ = SetParent(hwnd, Some(workerw));
 
         let child_style =
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
         let _ = SetWindowLongPtrW(
             hwnd,
             GWL_STYLE,
@@ -133,14 +140,8 @@ pub unsafe fn attach_to_desktop(
             return Ok(None);
         }
 
-        // This initial version targets the primary display. Multi-monitor
-        // placement will be added after the first desktop test succeeds.
-        let width = GetSystemMetrics(SM_CXSCREEN);
-        let height = GetSystemMetrics(SM_CYSCREEN);
-        if width <= 0 || height <= 0 {
-            return Ok(None);
-        }
-
+        // Size the child window without showing it. The main application
+        // calls ShowWindow only after the D3D11 image renderer is initialized.
         SetWindowPos(
             hwnd,
             None,
@@ -148,10 +149,7 @@ pub unsafe fn attach_to_desktop(
             0,
             width,
             height,
-            SWP_NOACTIVATE
-                | SWP_NOZORDER
-                | SWP_FRAMECHANGED
-                | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
         )?;
 
         Ok(Some((width, height)))
