@@ -115,10 +115,9 @@ pub unsafe fn attach_to_desktop(
         }
 
         // SetParent does not update WS_CHILD/WS_POPUP automatically.
-        // Its return value can be NULL for the previous parent of a
-        // top-level window, so verify the new parent separately.
-        let _ = SetParent(hwnd, Some(workerw));
-
+        // Microsoft recommends setting WS_CHILD before assigning a
+        // non-null parent. Its return value may be NULL for a top-level
+        // window's previous parent, so verify the resulting parent.
         let child_style =
             WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
         let _ = SetWindowLongPtrW(
@@ -126,6 +125,7 @@ pub unsafe fn attach_to_desktop(
             GWL_STYLE,
             child_style.0 as isize,
         );
+        let _ = SetParent(hwnd, Some(workerw));
 
         let actual_parent = GetParent(hwnd).unwrap_or_default();
         if actual_parent != workerw {
