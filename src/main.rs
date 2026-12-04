@@ -1,5 +1,7 @@
 #![allow(static_mut_refs)]
 
+mod desktop;
+
 use std::{ffi::c_void, path::Path};
 
 use windows::{
@@ -325,7 +327,7 @@ fn main() -> windows::core::Result<()> {
 
         let class_name: Vec<u16> = "WallpaperLLinWindow\0".encode_utf16().collect();
         let window_title: Vec<u16> =
-            "Wallpaper_LLin - D3D11 Image Preview\0".encode_utf16().collect();
+            "Wallpaper_LLin - Desktop Wallpaper\0".encode_utf16().collect();
 
         let window_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -354,6 +356,21 @@ fn main() -> windows::core::Result<()> {
             Some(instance),
             None,
         )?;
+
+        // Attach to the Windows desktop WorkerW layer when available.
+        // If Explorer does not expose the expected WorkerW hierarchy,
+        // continue in the normal preview-window mode.
+        match desktop::attach_to_desktop(hwnd)? {
+            Some((desktop_width, desktop_height)) => {
+                println!(
+                    "Desktop embedding: SUCCESS ({} x {})",
+                    desktop_width, desktop_height
+                );
+            }
+            None => {
+                println!("Desktop embedding: unavailable; using preview window.");
+            }
+        }
 
         // 创建 D3D11 设备。
         let feature_levels = [D3D_FEATURE_LEVEL_11_0];
