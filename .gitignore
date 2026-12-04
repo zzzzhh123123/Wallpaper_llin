@@ -1,0 +1,13 @@
+/target/
+/.vs/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# Local backup files
+*backup*
+*verified*
+*.bak
+*.backup
