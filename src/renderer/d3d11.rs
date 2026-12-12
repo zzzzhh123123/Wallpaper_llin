@@ -295,25 +295,6 @@ pub fn run() -> windows::core::Result<()> {
         .join("wallpaper")
         .join("image.png");
 
-    let rgba_image = match image::open(&image_path) {
-        Ok(image) => image.to_rgba8(),
-        Err(error) => {
-            eprintln!("无法读取壁纸图片：{}", image_path.display());
-            eprintln!("图片解码错误：{error}");
-            std::process::exit(1);
-        }
-    };
-
-    let image_width = rgba_image.width();
-    let image_height = rgba_image.height();
-    let pixels = rgba_image.into_raw();
-
-    if image_width == 0 || image_height == 0 {
-        eprintln!("壁纸图片尺寸无效。 ");
-        std::process::exit(1);
-    }
-
-    println!("Wallpaper PNG: {} x {}", image_width, image_height);
 
     unsafe {
         let module = GetModuleHandleW(PCWSTR::null())?;
@@ -397,6 +378,7 @@ pub fn run() -> windows::core::Result<()> {
         // 从独立纹理模块加载 PNG 并创建 GPU 纹理资源。
         let (wallpaper_view, image_width, image_height) =
             super::texture::load_png_texture(&device, &image_path)?;
+        println!("Wallpaper PNG: {} x {}", image_width, image_height);
         println!("PNG Texture: CREATED");
 
         // 运行时编译顶点着色器和像素着色器。
