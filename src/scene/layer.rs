@@ -203,11 +203,20 @@ impl ImageScene {
                     .round().max(1.0) as u32;
                 let target_height = (decoded.height() as f64 * design_scale * f64::from(layer.scale))
                     .round().max(1.0) as u32;
-                let fit_scale = (self.width as f64 / target_width as f64)
-                    .min(self.height as f64 / target_height as f64)
+
+                // Permit intentional cropping when a layer is enlarged, while
+                // bounding each temporary layer to a practical memory budget.
+                const MAX_LAYER_PIXELS: f64 = 40_000_000.0;
+                const MAX_LAYER_DIMENSION: f64 = 16_384.0;
+                let pixel_count = target_width as f64 * target_height as f64;
+                let memory_scale = (MAX_LAYER_PIXELS / pixel_count).sqrt().min(1.0);
+                let dimension_scale = (MAX_LAYER_DIMENSION / target_width as f64)
+                    .min(MAX_LAYER_DIMENSION / target_height as f64)
                     .min(1.0);
-                let target_width = (target_width as f64 * fit_scale).round().max(1.0) as u32;
-                let target_height = (target_height as f64 * fit_scale).round().max(1.0) as u32;
+                let resize_scale = memory_scale.min(dimension_scale);
+                let target_width = (target_width as f64 * resize_scale).round().max(1.0) as u32;
+                let target_height = (target_height as f64 * resize_scale).round().max(1.0) as u32;
+
                 decoded.resize(target_width, target_height, imageops::FilterType::Lanczos3).to_rgba8()
             };
 
