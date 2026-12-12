@@ -66,7 +66,6 @@ use windows::{
             TranslateMessage,
             CS_HREDRAW,
             CS_VREDRAW,
-            CW_USEDEFAULT,
             MSG,
             SW_SHOW,
             WNDCLASSW,
