@@ -1,0 +1,23 @@
+{
+  "config_version": 1,
+  "startup_mode": "wallpaper",
+  "open_editor_from_tray": true,
+  "wallpaper": {
+    "enabled": true,
+    "source": "assets/wallpaper/image.png",
+    "fit": "contain",
+    "target_fps": 60,
+    "pause_when_fullscreen_app": true
+  },
+  "editor": {
+    "open_on_startup": false
+  },
+  "system_tray": {
+    "enabled": true,
+    "show_notifications": true
+  },
+  "performance": {
+    "prefer_hardware_acceleration": true,
+    "release_unused_media": true
+  }
+}
