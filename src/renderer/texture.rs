@@ -18,28 +18,20 @@ use windows::{
     },
 };
 
-/// 从 PNG 文件创建 D3D11 纹理及其 Shader Resource View。
-///
-/// 返回的 Shader Resource View 持有底层纹理所需的 COM 引用。
-pub fn load_png_texture(
+/// 从 RGBA 像素缓冲区创建 D3D11 纹理及其 Shader Resource View。
+pub fn create_rgba_texture(
     device: &ID3D11Device,
-    image_path: &Path,
+    image_width: u32,
+    image_height: u32,
+    pixels: &[u8],
 ) -> windows::core::Result<(ID3D11ShaderResourceView, u32, u32)> {
-    let rgba_image = match image::open(image_path) {
-        Ok(image) => image.to_rgba8(),
-        Err(error) => {
-            eprintln!("无法读取壁纸图片：{}", image_path.display());
-            eprintln!("图片解码错误：{error}");
-            return Err(Error::from_thread());
-        }
-    };
+    let expected_len = (image_width as usize)
+        .checked_mul(image_height as usize)
+        .and_then(|size| size.checked_mul(4))
+        .ok_or_else(Error::from_thread)?;
 
-    let image_width = rgba_image.width();
-    let image_height = rgba_image.height();
-    let pixels = rgba_image.into_raw();
-
-    if image_width == 0 || image_height == 0 {
-        eprintln!("壁纸图片尺寸无效。");
+    if image_width == 0 || image_height == 0 || pixels.len() != expected_len {
+        eprintln!("RGBA 纹理尺寸或像素数据长度无效。");
         return Err(Error::from_thread());
     }
 
@@ -82,4 +74,23 @@ pub fn load_png_texture(
     let wallpaper_view = view_option.ok_or_else(Error::from_thread)?;
 
     Ok((wallpaper_view, image_width, image_height))
+}
+
+/// 从 PNG 文件创建 D3D11 纹理及其 Shader Resource View。
+pub fn load_png_texture(
+    device: &ID3D11Device,
+    image_path: &Path,
+) -> windows::core::Result<(ID3D11ShaderResourceView, u32, u32)> {
+    let rgba_image = match image::open(image_path) {
+        Ok(image) => image.to_rgba8(),
+        Err(error) => {
+            eprintln!("无法读取壁纸图片：{}", image_path.display());
+            eprintln!("图片解码错误：{error}");
+            return Err(Error::from_thread());
+        }
+    };
+
+    let image_width = rgba_image.width();
+    let image_height = rgba_image.height();
+    create_rgba_texture(device, image_width, image_height, rgba_image.as_raw())
 }
