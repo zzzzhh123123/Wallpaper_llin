@@ -17,16 +17,12 @@ use windows::{
             },
             Direct3D11::{
                 D3D11CreateDevice,
-                D3D11_BIND_SHADER_RESOURCE,
                 D3D11_COMPARISON_NEVER,
                 D3D11_CREATE_DEVICE_FLAG,
                 D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                 D3D11_SAMPLER_DESC,
                 D3D11_SDK_VERSION,
-                D3D11_SUBRESOURCE_DATA,
-                D3D11_TEXTURE2D_DESC,
                 D3D11_TEXTURE_ADDRESS_CLAMP,
-                D3D11_USAGE_DEFAULT,
                 D3D11_VIEWPORT,
                 ID3D11ClassLinkage,
                 ID3D11DepthStencilView,
@@ -398,40 +394,9 @@ pub fn run() -> windows::core::Result<()> {
         let swap_chain = swap_chain_option.ok_or_else(Error::from_thread)?;
         println!("DXGI SwapChain: SUCCESS");
 
-        // 将 PNG 像素数据上传为 D3D11 纹理。
-        let texture_desc = D3D11_TEXTURE2D_DESC {
-            Width: image_width,
-            Height: image_height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-
-        let texture_data = D3D11_SUBRESOURCE_DATA {
-            pSysMem: pixels.as_ptr() as *const c_void,
-            SysMemPitch: image_width * 4,
-            SysMemSlicePitch: pixels.len() as u32,
-        };
-
-        let mut texture_option: Option<ID3D11Texture2D> = None;
-        device.CreateTexture2D(
-            &texture_desc,
-            Some(&texture_data),
-            Some(&mut texture_option),
-        )?;
-        let image_texture = texture_option.ok_or_else(Error::from_thread)?;
-
-        let mut view_option: Option<ID3D11ShaderResourceView> = None;
-        device.CreateShaderResourceView(&image_texture, None, Some(&mut view_option))?;
-        let wallpaper_view = view_option.ok_or_else(Error::from_thread)?;
+        // 从独立纹理模块加载 PNG 并创建 GPU 纹理资源。
+        let (wallpaper_view, image_width, image_height) =
+            super::texture::load_png_texture(&device, &image_path)?;
         println!("PNG Texture: CREATED");
 
         // 运行时编译顶点着色器和像素着色器。
