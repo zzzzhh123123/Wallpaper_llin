@@ -182,21 +182,35 @@ pub fn attach_to_desktop(hwnd: HWND, width: i32, height: i32) -> windows::core::
     }
 
     // Ask Explorer to create the wallpaper WorkerW. This shell message is undocumented.
+    // On some Windows 10 shell builds, (wParam=0, lParam=0) does not create
+    // the wallpaper host. The 0xD/0x1 sequence is used by current wallpaper
+    // implementations; send both variants for compatibility.
     let mut shell_result = 0usize;
-    let message_sent = unsafe {
+    let first_message = unsafe {
         SendMessageTimeoutW(
             progman,
             WM_SPAWN_WORKER,
-            0,
+            0xD,
             0,
             SMTO_ABORTIFHUNG,
             1500,
             &mut shell_result,
         )
     };
+    let second_message = unsafe {
+        SendMessageTimeoutW(
+            progman,
+            WM_SPAWN_WORKER,
+            0xD,
+            1,
+            SMTO_ABORTIFHUNG,
+            1500,
+            &mut shell_result,
+        )
+    };
 
-    if message_sent == 0 {
-        eprintln!("通知 Windows 桌面创建 WorkerW 超时；继续尝试查找现有桌面宿主。");
+    if first_message == 0 && second_message == 0 {
+        eprintln!("通知 Windows 桌面创建 WorkerW 未得到响应；继续尝试查找现有桌面宿主。");
     }
 
     let mut wallpaper_worker = None;
