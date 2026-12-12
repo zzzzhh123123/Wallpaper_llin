@@ -1,0 +1,80 @@
+use std::{ffi::c_void, path::Path};
+
+use windows::{
+    core::Error,
+    Win32::{
+        Graphics::{
+            Direct3D11::{
+                D3D11CreateDevice,
+                D3D11_BIND_SHADER_RESOURCE,
+                D3D11_SUBRESOURCE_DATA,
+                D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT,
+                ID3D11Device,
+                ID3D11ShaderResourceView,
+                ID3D11Texture2D,
+            },
+            Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC},
+        },
+    },
+};
+
+/// 从 PNG 文件创建 D3D11 纹理及其 Shader Resource View。
+///
+/// 返回的 Shader Resource View 持有底层纹理所需的 COM 引用。
+pub fn load_png_texture(
+    device: &ID3D11Device,
+    image_path: &Path,
+) -> windows::core::Result<(ID3D11ShaderResourceView, u32, u32)> {
+    let rgba_image = image::open(image_path)
+        .map_err(|_| Error::from_thread())?
+        .to_rgba8();
+
+    let image_width = rgba_image.width();
+    let image_height = rgba_image.height();
+    let pixels = rgba_image.into_raw();
+
+    if image_width == 0 || image_height == 0 {
+        return Err(Error::from_thread());
+    }
+
+    let texture_desc = D3D11_TEXTURE2D_DESC {
+        Width: image_width,
+        Height: image_height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+
+    let texture_data = D3D11_SUBRESOURCE_DATA {
+        pSysMem: pixels.as_ptr() as *const c_void,
+        SysMemPitch: image_width * 4,
+        SysMemSlicePitch: pixels.len() as u32,
+    };
+
+    let mut texture_option: Option<ID3D11Texture2D> = None;
+    unsafe {
+        device.CreateTexture2D(
+            &texture_desc,
+            Some(&texture_data),
+            Some(&mut texture_option),
+        )?;
+    }
+    let image_texture = texture_option.ok_or_else(Error::from_thread)?;
+
+    let mut view_option: Option<ID3D11ShaderResourceView> = None;
+    unsafe {
+        device.CreateShaderResourceView(&image_texture, None, Some(&mut view_option))?;
+    }
+    let wallpaper_view = view_option.ok_or_else(Error::from_thread)?;
+
+    Ok((wallpaper_view, image_width, image_height))
+}
