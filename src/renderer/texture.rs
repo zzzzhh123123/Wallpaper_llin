@@ -5,7 +5,6 @@ use windows::{
     Win32::{
         Graphics::{
             Direct3D11::{
-                D3D11CreateDevice,
                 D3D11_BIND_SHADER_RESOURCE,
                 D3D11_SUBRESOURCE_DATA,
                 D3D11_TEXTURE2D_DESC,
@@ -26,15 +25,21 @@ pub fn load_png_texture(
     device: &ID3D11Device,
     image_path: &Path,
 ) -> windows::core::Result<(ID3D11ShaderResourceView, u32, u32)> {
-    let rgba_image = image::open(image_path)
-        .map_err(|_| Error::from_thread())?
-        .to_rgba8();
+    let rgba_image = match image::open(image_path) {
+        Ok(image) => image.to_rgba8(),
+        Err(error) => {
+            eprintln!("无法读取壁纸图片：{}", image_path.display());
+            eprintln!("图片解码错误：{error}");
+            return Err(Error::from_thread());
+        }
+    };
 
     let image_width = rgba_image.width();
     let image_height = rgba_image.height();
     let pixels = rgba_image.into_raw();
 
     if image_width == 0 || image_height == 0 {
+        eprintln!("壁纸图片尺寸无效。");
         return Err(Error::from_thread());
     }
 
