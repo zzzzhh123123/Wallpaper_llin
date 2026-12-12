@@ -1,0 +1,492 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use eframe::egui;
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use rfd::FileDialog;
+
+use crate::scene::{ImageLayer, ImageScene};
+
+const DESIGN_WIDTH: f32 = 1920.0;
+const DESIGN_HEIGHT: f32 = 1080.0;
+
+struct EditorLayer {
+    source: PathBuf,
+    x: i64,
+    y: i64,
+    scale: f32,
+    opacity: u8,
+    visible: bool,
+    source_size: [u32; 2],
+    texture: Option<egui::TextureHandle>,
+}
+
+impl EditorLayer {
+    fn from_layer(layer: ImageLayer) -> Result<Self, String> {
+        let (width, height) = image::image_dimensions(&layer.source)
+            .map_err(|error| format!("无法读取图片尺寸 {}：{error}", layer.source.display()))?;
+        Ok(Self {
+            source: layer.source,
+            x: layer.x,
+            y: layer.y,
+            scale: layer.scale,
+            opacity: layer.opacity,
+            visible: layer.visible,
+            source_size: [width, height],
+            texture: None,
+        })
+    }
+
+    fn load_texture(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        if self.texture.is_some() {
+            return Ok(());
+        }
+
+        // Preview textures are reduced to keep the editor responsive. The
+        // original file remains untouched and is used by the wallpaper renderer.
+        let decoded = image::open(&self.source)
+            .map_err(|error| format!("无法解码图片 {}：{error}", self.source.display()))?;
+        let preview = decoded.thumbnail(1600, 900).to_rgba8();
+        let size = [preview.width() as usize, preview.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, preview.as_raw());
+        self.texture = Some(ctx.load_texture(
+            self.source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("wallpaper-layer"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        ));
+        Ok(())
+    }
+}
+
+pub struct WallpaperEditor {
+    project_root: PathBuf,
+    layers: Vec<EditorLayer>,
+    selected: Option<usize>,
+    status: String,
+    show_grid: bool,
+}
+
+impl WallpaperEditor {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest = project_root.join("config").join("layers.txt");
+        let mut layers = Vec::new();
+
+        if manifest.exists() {
+            match ImageScene::from_manifest(1920, 1080, &manifest, &project_root) {
+                Ok(scene) => {
+                    for layer in scene.layers {
+                        match EditorLayer::from_layer(layer) {
+                            Ok(layer) => layers.push(layer),
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
+                Err(error) => eprintln!("读取图层配置失败：{error}"),
+            }
+        }
+
+        if layers.is_empty() {
+            let background = project_root.join("assets").join("wallpaper").join("image.png");
+            if background.exists() {
+                if let Ok(layer) = EditorLayer::from_layer(ImageLayer::new(background)) {
+                    layers.push(layer);
+                }
+            }
+        }
+
+        let mut style = (*cc.egui_ctx.style()).clone();
+        style.visuals = egui::Visuals::dark();
+        cc.egui_ctx.set_style(style);
+
+        Self {
+            project_root,
+            selected: if layers.is_empty() { None } else { Some(0) },
+            layers,
+            status: "把图片拖到窗口，或点击“导入图片”开始编辑。".to_string(),
+            show_grid: false,
+        }
+    }
+
+    fn add_image(&mut self, path: PathBuf) {
+        if !path.is_file() {
+            self.status = format!("文件不存在：{}", path.display());
+            return;
+        }
+
+        let (width, height) = match image::image_dimensions(&path) {
+            Ok(size) => size,
+            Err(error) => {
+                self.status = format!("无法读取图片：{error}");
+                return;
+            }
+        };
+
+        let fit = (DESIGN_WIDTH / width as f32)
+            .min(DESIGN_HEIGHT / height as f32)
+            .min(1.0);
+        let x = ((DESIGN_WIDTH - width as f32 * fit) * 0.5).round() as i64;
+        let y = ((DESIGN_HEIGHT - height as f32 * fit) * 0.5).round() as i64;
+
+        let layer = ImageLayer::new(path.clone())
+            .with_position(x, y)
+            .with_scale(fit);
+        match EditorLayer::from_layer(layer) {
+            Ok(layer) => {
+                self.layers.push(layer);
+                self.selected = Some(self.layers.len() - 1);
+                self.status = format!("已添加图层：{}", path.display());
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn import_dialog(&mut self) {
+        if let Some(path) = FileDialog::new()
+            .add_filter("图片文件", &["png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+        {
+            self.add_image(path);
+        }
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let config_dir = self.project_root.join("config");
+        fs::create_dir_all(&config_dir)
+            .map_err(|error| format!("无法创建配置目录：{error}"))?;
+
+        let mut output = String::from(
+            "# RustWallpaper layer manifest\n# path|x|y|opacity|visible|scale\n",
+        );
+
+        for layer in &self.layers {
+            let path = layer
+                .source
+                .strip_prefix(&self.project_root)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| layer.source.clone());
+            let path = path.to_string_lossy();
+            if path.contains('|') {
+                return Err(format!("图片路径包含不支持的字符 |：{path}"));
+            }
+            output.push_str(&format!(
+                "{}|{}|{}|{}|{}|{:.4}\n",
+                path,
+                layer.x,
+                layer.y,
+                layer.opacity,
+                layer.visible,
+                layer.scale
+            ));
+        }
+
+        fs::write(config_dir.join("layers.txt"), output)
+            .map_err(|error| format!("保存图层配置失败：{error}"))?;
+        self.status = "项目已保存到 config/layers.txt。".to_string();
+        Ok(())
+    }
+
+    fn apply_to_desktop(&mut self, ctx: &egui::Context) {
+        if let Err(error) = self.save() {
+            self.status = error;
+            return;
+        }
+
+        match std::env::current_exe() {
+            Ok(executable) => match Command::new(executable).spawn() {
+                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(error) => self.status = format!("配置已保存，但启动壁纸失败：{error}"),
+            },
+            Err(error) => self.status = format!("无法定位程序文件：{error}"),
+        }
+    }
+
+    fn draw_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let available = ui.available_size();
+        let width = available.x.max(320.0);
+        let height = (width * 9.0 / 16.0).min(available.y.max(180.0));
+        let canvas_size = Vec2::new(width, height);
+        let (canvas_rect, _) = ui.allocate_exact_size(canvas_size, Sense::hover());
+        let painter = ui.painter_at(canvas_rect);
+        painter.rect_filled(canvas_rect, 4.0, Color32::from_rgb(20, 24, 31));
+
+        let scale = (canvas_rect.width() / DESIGN_WIDTH)
+            .min(canvas_rect.height() / DESIGN_HEIGHT);
+        let scene_size = Vec2::new(DESIGN_WIDTH * scale, DESIGN_HEIGHT * scale);
+        let origin = canvas_rect.min + (canvas_rect.size() - scene_size) * 0.5;
+        let scene_rect = Rect::from_min_size(origin, scene_size);
+        painter.rect_filled(scene_rect, 0.0, Color32::from_rgb(38, 44, 54));
+
+        if self.show_grid {
+            let grid_color = Color32::from_white_alpha(28);
+            for i in 1..4 {
+                let x = scene_rect.left() + scene_rect.width() * i as f32 / 4.0;
+                let y = scene_rect.top() + scene_rect.height() * i as f32 / 4.0;
+                painter.line_segment(
+                    [Pos2::new(x, scene_rect.top()), Pos2::new(x, scene_rect.bottom())],
+                    Stroke::new(1.0, grid_color),
+                );
+                painter.line_segment(
+                    [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
+                    Stroke::new(1.0, grid_color),
+                );
+            }
+        }
+
+        for index in 0..self.layers.len() {
+            if !self.layers[index].visible {
+                continue;
+            }
+
+            if let Err(error) = self.layers[index].load_texture(ctx) {
+                self.status = error;
+                continue;
+            }
+
+            let layer = &mut self.layers[index];
+            let is_background = self.layers[..index].iter().all(|item| !item.visible);
+            let image_size = if is_background {
+                scene_size
+            } else {
+                Vec2::new(
+                    layer.source_size[0] as f32 * scale * layer.scale,
+                    layer.source_size[1] as f32 * scale * layer.scale,
+                )
+            };
+            let image_pos = if is_background {
+                origin
+            } else {
+                origin + Vec2::new(layer.x as f32 * scale, layer.y as f32 * scale)
+            };
+            let image_rect = Rect::from_min_size(image_pos, image_size);
+            let response = ui.interact(
+                image_rect,
+                ui.make_persistent_id(("wallpaper-layer", index)),
+                Sense::click_and_drag(),
+            );
+
+            if response.clicked() {
+                self.selected = Some(index);
+            }
+            if response.dragged() && !is_background {
+                let delta = response.drag_delta();
+                layer.x += (delta.x / scale).round() as i64;
+                layer.y += (delta.y / scale).round() as i64;
+            }
+
+            if let Some(texture) = &layer.texture {
+                painter.image(
+                    texture.id(),
+                    image_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::from_white_alpha(layer.opacity),
+                );
+            }
+
+            if self.selected == Some(index) {
+                painter.rect_stroke(
+                    image_rect,
+                    0.0,
+                    Stroke::new(2.0, Color32::from_rgb(70, 170, 255)),
+                    egui::StrokeKind::Inside,
+                );
+
+                if !is_background {
+                    let handle = Rect::from_center_size(
+                        image_rect.right_bottom(),
+                        Vec2::splat(14.0),
+                    );
+                    painter.rect_filled(handle, 2.0, Color32::from_rgb(70, 170, 255));
+                    let resize = ui.interact(
+                        handle,
+                        ui.make_persistent_id(("resize-layer", index)),
+                        Sense::drag(),
+                    );
+                    if resize.dragged() {
+                        let base_width = (layer.source_size[0] as f32 * scale).max(1.0);
+                        layer.scale = (layer.scale + resize.drag_delta().x / base_width)
+                            .clamp(0.02, 8.0);
+                    }
+                }
+            }
+        }
+
+        if self.layers.is_empty() {
+            painter.text(
+                scene_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "将 PNG / JPG 图片拖到这里",
+                egui::FontId::proportional(22.0),
+                Color32::LIGHT_GRAY,
+            );
+        }
+    }
+}
+
+impl eframe::App for WallpaperEditor {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        for file in dropped {
+            if let Some(path) = file.path {
+                self.add_image(path);
+            }
+        }
+
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("RustWallpaper");
+                ui.separator();
+                if ui.button("导入图片").clicked() {
+                    self.import_dialog();
+                }
+                if ui.button("保存项目").clicked() {
+                    if let Err(error) = self.save() {
+                        self.status = error;
+                    }
+                }
+                if ui.button("网格").clicked() {
+                    self.show_grid = !self.show_grid;
+                }
+                if ui.button("应用到桌面").clicked() {
+                    self.apply_to_desktop(ctx);
+                }
+            });
+        });
+
+        egui::SidePanel::left("layers")
+            .default_width(220.0)
+            .show(ctx, |ui| {
+                ui.heading("图层");
+                ui.separator();
+
+                let mut remove = None;
+                for index in 0..self.layers.len() {
+                    let selected = self.selected == Some(index);
+                    ui.horizontal(|ui| {
+                        let visible = &mut self.layers[index].visible;
+                        ui.checkbox(visible, "");
+                        let name = self.layers[index]
+                            .source
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("图片图层")
+                            .to_string();
+                        if ui.selectable_label(selected, name).clicked() {
+                            self.selected = Some(index);
+                        }
+                        if ui.small_button("↑").clicked() && index > 0 {
+                            self.layers.swap(index, index - 1);
+                            self.selected = Some(index - 1);
+                        }
+                        if ui.small_button("↓").clicked() && index + 1 < self.layers.len() {
+                            self.layers.swap(index, index + 1);
+                            self.selected = Some(index + 1);
+                        }
+                        if ui.small_button("×").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = remove {
+                    self.layers.remove(index);
+                    self.selected = if self.layers.is_empty() {
+                        None
+                    } else {
+                        Some(index.min(self.layers.len() - 1))
+                    };
+                }
+
+                ui.add_space(8.0);
+                if ui.button("+ 添加图层").clicked() {
+                    self.import_dialog();
+                }
+                ui.separator();
+                ui.label("列表越靠下，图层越靠前。");
+            });
+
+        egui::SidePanel::right("properties")
+            .default_width(230.0)
+            .show(ctx, |ui| {
+                ui.heading("图层属性");
+                ui.separator();
+
+                if let Some(index) = self.selected.filter(|index| *index < self.layers.len()) {
+                    let layer = &mut self.layers[index];
+                    ui.label(
+                        layer
+                            .source
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("图片图层"),
+                    );
+                    ui.checkbox(&mut layer.visible, "显示图层");
+                    ui.add(egui::Slider::new(&mut layer.x, -1920..=3840).text("位置 X"));
+                    ui.add(egui::Slider::new(&mut layer.y, -1080..=2160).text("位置 Y"));
+                    ui.add(
+                        egui::Slider::new(&mut layer.scale, 0.02..=8.0)
+                            .text("大小")
+                            .fixed_decimals(2),
+                    );
+                    ui.add(egui::Slider::new(&mut layer.opacity, 0..=255).text("透明度"));
+                    ui.separator();
+                    ui.label(format!(
+                        "原图尺寸：{} × {}",
+                        layer.source_size[0], layer.source_size[1]
+                    ));
+                    if ui.button("居中").clicked() {
+                        let factor = (DESIGN_WIDTH / layer.source_size[0] as f32)
+                            .min(DESIGN_HEIGHT / layer.source_size[1] as f32)
+                            .min(1.0)
+                            * layer.scale;
+                        layer.x = ((DESIGN_WIDTH - layer.source_size[0] as f32 * factor) * 0.5)
+                            .round() as i64;
+                        layer.y = ((DESIGN_HEIGHT - layer.source_size[1] as f32 * factor) * 0.5)
+                            .round() as i64;
+                    }
+                } else {
+                    ui.label("选择一个图层以编辑属性。");
+                }
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.heading("实时预览");
+                ui.label("拖动图层移动；拖动选中图层右下角的蓝色方块调整大小。");
+            });
+            ui.add_space(8.0);
+            self.draw_canvas(ui, ctx);
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("图层：{}", self.layers.len()));
+                    ui.separator();
+                    ui.label("画布参考：1920 × 1080");
+                });
+            });
+        });
+    }
+}
+
+pub fn run() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([960.0, 640.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "RustWallpaper 壁纸编辑器",
+        options,
+        Box::new(|cc| Ok(Box::new(WallpaperEditor::new(cc)))),
+    )
+}
