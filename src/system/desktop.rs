@@ -75,11 +75,39 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 /// Finds the WorkerW sibling that sits behind the desktop icon view.
-unsafe fn find_wallpaper_worker() -> Option<HWND> {
+unsafe fn find_wallpaper_worker(progman: HWND) -> Option<HWND> {
     let worker_class = wide("WorkerW");
     let def_view_class = wide("SHELLDLL_DefView");
     let null = HWND::default();
 
+    // Windows 10 commonly places SHELLDLL_DefView directly under Progman.
+    // The wallpaper WorkerW is the next top-level WorkerW sibling after Progman.
+    let progman_def_view = unsafe {
+        FindWindowExW(
+            progman,
+            null,
+            PCWSTR(def_view_class.as_ptr()),
+            PCWSTR::null(),
+        )
+    };
+
+    if progman_def_view.0 != std::ptr::null_mut() {
+        let sibling_worker = unsafe {
+            FindWindowExW(
+                null,
+                progman,
+                PCWSTR(worker_class.as_ptr()),
+                PCWSTR::null(),
+            )
+        };
+
+        if sibling_worker.0 != std::ptr::null_mut() {
+            return Some(sibling_worker);
+        }
+    }
+
+    // Fallback for shell layouts where SHELLDLL_DefView is hosted by a
+    // WorkerW window rather than directly by Progman.
     let mut current = unsafe {
         FindWindowExW(
             null,
@@ -124,6 +152,20 @@ unsafe fn find_wallpaper_worker() -> Option<HWND> {
         };
     }
 
+    // Newer shell layouts may expose a WorkerW directly below Progman.
+    let child_worker = unsafe {
+        FindWindowExW(
+            progman,
+            null,
+            PCWSTR(worker_class.as_ptr()),
+            PCWSTR::null(),
+        )
+    };
+
+    if child_worker.0 != std::ptr::null_mut() {
+        return Some(child_worker);
+    }
+
     None
 }
 
@@ -164,7 +206,7 @@ pub fn attach_to_desktop(hwnd: HWND, width: i32, height: i32) -> windows::core::
 
     let mut wallpaper_worker = None;
     for _ in 0..10 {
-        wallpaper_worker = unsafe { find_wallpaper_worker() };
+        wallpaper_worker = unsafe { find_wallpaper_worker(progman) };
         if wallpaper_worker.is_some() {
             break;
         }
