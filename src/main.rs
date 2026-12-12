@@ -1,4 +1,5 @@
 mod renderer;
+mod scene;
 mod system;
 
 fn main() -> windows::core::Result<()> {
