@@ -57,7 +57,7 @@ Default application settings are stored in `config/wallpaper.json`. The versione
 1. Project bootstrap and baseline build — complete
 2. Direct3D 11 renderer module organization — complete
 3. Windows desktop wallpaper attachment — implementation in progress; local validation required
-4. Multi-layer image composition
+4. Multi-layer image composition — foundational scene/layer model and CPU alpha composition in progress
 5. Keyframe animation
 6. Video playback and mixed animation
 7. egui editor and system-tray controls
