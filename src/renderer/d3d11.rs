@@ -208,8 +208,8 @@ unsafe fn render_frame(hwnd: HWND) {
             return;
         }
 
-        // DXGI 当前交换链缓冲区固定为 1100x680。
-        // 根据客户区大小修正视口比例，窗口改变形状时仍尽量保持图片原始比例。
+        // 交换链缓冲区在启动时按主显示器尺寸创建。
+        // 依据客户区与缓冲区尺寸计算视口，保持图片原始比例。
         let image_aspect = image_width / image_height;
         let viewport_aspect = image_aspect
             * (client_height / SWAP_HEIGHT)
@@ -453,7 +453,7 @@ pub fn run() -> windows::core::Result<()> {
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
 
-        println!("GPU Image Rendering: SUCCESS");
+        println!("GPU Desktop Wallpaper Rendering: SUCCESS");
         println!("Primary display: {} x {}", screen_width, screen_height);
         println!("Wallpaper is attached behind desktop icons.");
         println!("Close the process from Task Manager to exit during this phase.");
