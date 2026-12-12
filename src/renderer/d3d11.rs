@@ -479,7 +479,7 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_WIDTH = 0;
         WALLPAPER_HEIGHT = 0;
 
-        let _keep_device_alive = (device, factory, image_texture, vertex_blob, pixel_blob);
+        let _keep_device_alive = (device, factory, vertex_blob, pixel_blob);
     }
 
     println!("Wallpaper_LLin exited normally.");
