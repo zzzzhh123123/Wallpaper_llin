@@ -275,7 +275,7 @@ impl WallpaperEditor {
                 self.selected = Some(index);
             }
             if response.dragged() && !is_background {
-                let delta = response.drag_delta();
+                let delta = response.drag_motion();
                 layer.x += (delta.x / scale).round() as i64;
                 layer.y += (delta.y / scale).round() as i64;
             }
@@ -310,7 +310,7 @@ impl WallpaperEditor {
                     );
                     if resize.dragged() {
                         let base_width = (layer.source_size[0] as f32 * scale).max(1.0);
-                        layer.scale = (layer.scale + resize.drag_delta().x / base_width)
+                        layer.scale = (layer.scale + resize.drag_motion().x / base_width)
                             .clamp(0.02, 8.0);
                     }
                 }
