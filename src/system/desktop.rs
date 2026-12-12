@@ -246,7 +246,7 @@ pub fn attach_to_desktop(hwnd: HWND, width: i32, height: i32) -> windows::core::
         )
     };
 
-    if positioned == BOOL(0) {
+    if positioned.0 == 0 {
         eprintln!("无法将壁纸窗口调整为主显示器尺寸。");
         return Err(windows::core::Error::from_thread());
     }
