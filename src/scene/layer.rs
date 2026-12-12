@@ -203,8 +203,13 @@ impl ImageScene {
             )));
         }
 
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(32_768);
+        limits.max_image_height = Some(32_768);
+        limits.max_alloc = Some(2_500_000_000);
+
         let mut reader = ImageReader::open(path)?;
-        reader.no_limits();
+        reader.limits(limits);
         reader.decode()
     }
 
