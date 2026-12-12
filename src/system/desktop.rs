@@ -172,13 +172,8 @@ unsafe fn find_wallpaper_worker(progman: HWND) -> Option<HWND> {
 /// Attaches the renderer window to the desktop's wallpaper WorkerW.
 pub fn attach_to_desktop(hwnd: HWND, width: i32, height: i32) -> windows::core::Result<()> {
     let progman_class = wide("Progman");
-    let progman_title = wide("Program Manager");
-
     let progman = unsafe {
-        FindWindowW(
-            PCWSTR(progman_class.as_ptr()),
-            PCWSTR(progman_title.as_ptr()),
-        )
+        FindWindowW(PCWSTR(progman_class.as_ptr()), PCWSTR::null())
     };
 
     if progman.0 == std::ptr::null_mut() {
