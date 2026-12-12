@@ -221,13 +221,15 @@ impl ImageScene {
         let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
             .min(self.height as f64 / DESIGN_HEIGHT as f64);
 
-        for (index, layer) in self.layers.iter().enumerate() {
+        let mut has_background = false;
+
+        for layer in &self.layers {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
 
             let decoded = Self::decode_layer(&layer.source)?;
-            let mut image = if index == 0 {
+            let mut image = if !has_background {
                 decoded
                     .resize_to_fill(
                         self.width,
@@ -272,6 +274,7 @@ impl ImageScene {
             let x = (layer.x as f64 * design_scale).round() as i64;
             let y = (layer.y as f64 * design_scale).round() as i64;
             imageops::overlay(&mut canvas, &image, x, y);
+            has_background = true;
         }
 
         Ok(canvas)
