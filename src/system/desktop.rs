@@ -6,8 +6,8 @@
 use std::{thread, time::Duration};
 
 use windows::{
-    core::PCWSTR,
-    Win32::Foundation::{BOOL, HWND},
+    core::{BOOL, PCWSTR},
+    Win32::Foundation::HWND,
 };
 
 const WM_SPAWN_WORKER: u32 = 0x052C;
