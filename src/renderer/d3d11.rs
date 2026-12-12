@@ -379,13 +379,22 @@ pub fn run() -> windows::core::Result<()> {
         let swap_chain = swap_chain_option.ok_or_else(Error::from_thread)?;
         println!("DXGI SwapChain: SUCCESS");
 
-        // 从图层清单读取图片，先在 CPU 合成，再将最终 RGBA 画面上传到 GPU。
+        // 根据显示器选择高质量场景纹理：至少 4K，最高 8K。
+        // 窗口和交换链仍使用显示器原生尺寸，场景纹理负责高质量缩放。
+        let (render_width, render_height) =
+            ImageScene::recommended_render_size(screen_width as u32, screen_height as u32);
+        println!(
+            "Adaptive wallpaper texture: {} x {} (display: {} x {})",
+            render_width, render_height, screen_width, screen_height
+        );
+
+        // 从图层清单读取图片，先在 CPU 高质量缩放与合成，再上传最终 RGBA 画面。
         let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest_path = project_root.join("config").join("layers.txt");
         let scene = if manifest_path.exists() {
             ImageScene::from_manifest(
-                screen_width as u32,
-                screen_height as u32,
+                render_width,
+                render_height,
                 &manifest_path,
                 project_root,
             )
@@ -395,7 +404,7 @@ pub fn run() -> windows::core::Result<()> {
             })?
         } else {
             eprintln!("未找到图层清单，回退到单图壁纸。");
-            let mut fallback = ImageScene::new(screen_width as u32, screen_height as u32);
+            let mut fallback = ImageScene::new(render_width, render_height);
             fallback.add_layer(ImageLayer::new(&image_path));
             fallback
         };
