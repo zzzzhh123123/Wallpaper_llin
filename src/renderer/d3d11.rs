@@ -88,8 +88,8 @@ static mut WALLPAPER_SAMPLER: Option<ID3D11SamplerState> = None;
 static mut WALLPAPER_WIDTH: u32 = 0;
 static mut WALLPAPER_HEIGHT: u32 = 0;
 
-const SWAP_WIDTH: f32 = 1100.0;
-const SWAP_HEIGHT: f32 = 680.0;
+static mut SWAP_WIDTH: f32 = 1100.0;
+static mut SWAP_HEIGHT: f32 = 680.0;
 
 const SHADER_SOURCE: &str = r#"
 struct VSOutput {
@@ -286,8 +286,8 @@ unsafe extern "system" fn window_proc(
 
 pub fn run() -> windows::core::Result<()> {
     println!("==================================");
-    println!("       Wallpaper_LLin");
-    println!("       D3D11 Image Renderer");
+    println!("       RustWallpaper");
+    println!("       D3D11 Desktop Wallpaper");
     println!("==================================");
 
     let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -295,14 +295,17 @@ pub fn run() -> windows::core::Result<()> {
         .join("wallpaper")
         .join("image.png");
 
+    let (screen_width, screen_height) = crate::system::desktop::primary_screen_size();
 
     unsafe {
+        SWAP_WIDTH = screen_width as f32;
+        SWAP_HEIGHT = screen_height as f32;
         let module = GetModuleHandleW(PCWSTR::null())?;
         let instance = HINSTANCE(module.0);
 
         let class_name: Vec<u16> = "WallpaperLLinWindow\0".encode_utf16().collect();
         let window_title: Vec<u16> =
-            "Wallpaper_LLin - D3D11 Image Preview\0".encode_utf16().collect();
+            "RustWallpaper - Desktop Wallpaper\0".encode_utf16().collect();
 
         let window_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -322,10 +325,10 @@ pub fn run() -> windows::core::Result<()> {
             PCWSTR(class_name.as_ptr()),
             PCWSTR(window_title.as_ptr()),
             WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            1100,
-            680,
+            0,
+            0,
+            screen_width,
+            screen_height,
             None,
             None,
             Some(instance),
@@ -447,12 +450,14 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_WIDTH = image_width;
         WALLPAPER_HEIGHT = image_height;
 
+        crate::system::desktop::attach_to_desktop(hwnd, screen_width, screen_height)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
 
         println!("GPU Image Rendering: SUCCESS");
-        println!("Resize, minimize and restore redraw enabled.");
-        println!("Close the window to exit.");
+        println!("Primary display: {} x {}", screen_width, screen_height);
+        println!("Wallpaper is attached behind desktop icons.");
+        println!("Close the process from Task Manager to exit during this phase.");
 
         // Windows 消息循环。
         let mut message = MSG::default();
@@ -482,6 +487,6 @@ pub fn run() -> windows::core::Result<()> {
         let _keep_device_alive = (device, factory, vertex_blob, pixel_blob);
     }
 
-    println!("Wallpaper_LLin exited normally.");
+    println!("RustWallpaper exited normally.");
     Ok(())
 }
