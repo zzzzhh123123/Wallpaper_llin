@@ -1,0 +1,4 @@
+# path|x|y|opacity|visible
+# Relative paths are resolved from the project root.
+# Add transparent PNGs as later layers to place them above the background.
+assets/wallpaper/image.png|0|0|255|true
