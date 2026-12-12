@@ -14,14 +14,14 @@ RustWallpaper is a **single integrated application**. The default startup mode i
 
 ## Current implementation
 
-The application reads ordered image layers from `config/layers.txt`, alpha-composites visible layers on the CPU, uploads the composed RGBA image as a Direct3D 11 texture, and renders it at the primary display resolution. If the layer manifest is absent, it falls back to `assets/wallpaper/image.png`.
+The application reads ordered image layers from `config/layers.txt`, performs high-quality Lanczos3 scaling and alpha composition on the CPU, uploads the composed RGBA image as a Direct3D 11 texture, and renders it on the primary display. The render texture is at least 4K for smaller displays and follows larger displays up to an 8K ceiling. The first visible layer fills the scene; later layers use coordinates based on a 1920 x 1080 reference canvas. Very large source images are dimension-checked before decoding. If the layer manifest is absent, the app falls back to `assets/wallpaper/image.png`.
 
 The current phase adds Windows desktop attachment:
 
 - Finds the Explorer desktop host (`Progman` / `WorkerW`).
 - Requests the wallpaper WorkerW host and locates the window behind desktop icons.
 - Converts the renderer window to a child window and attaches it to that desktop host.
-- Uses the primary display dimensions for the initial render surface.
+- Uses the primary display dimensions for the desktop window and an adaptive 4K-to-8K scene texture.
 
 **Important:** WorkerW creation through message `0x052C` is an undocumented Explorer behavior, not a stable public Windows API. Shell updates or unusual desktop configurations may cause attachment to fail. The program reports an error instead of silently falling back to a normal foreground window.
 
@@ -57,7 +57,7 @@ Default application settings are stored in `config/wallpaper.json`. The versione
 1. Project bootstrap and baseline build — complete
 2. Direct3D 11 renderer module organization — complete
 3. Windows desktop wallpaper attachment — implementation in progress; local validation required
-4. Multi-layer image composition — manifest-driven CPU alpha composition connected to D3D11; local validation required
+4. Multi-layer image composition — adaptive 4K-to-8K output and high-quality Lanczos3 scaling implemented; local validation required
 5. Keyframe animation
 6. Video playback and mixed animation
 7. egui editor and system-tray controls
@@ -74,11 +74,11 @@ image-path|x|y|opacity|visible
 ```
 
 - Paths are relative to the project root unless absolute.
-- Coordinates are pixels from the top-left corner of the desktop scene.
+- Coordinates are pixels from the top-left corner of a 1920 x 1080 reference canvas and are scaled for the output texture.
 - Opacity is from `0` (transparent) to `255` (opaque).
 - Visibility accepts `true` or `false`.
 - Layers are drawn in file order: later lines appear above earlier lines.
-- Use a full-size background image as the first layer, then transparent PNG character/foreground images on later lines.
+- Use the background as the first visible layer, then transparent PNG character/foreground images on later lines. The background is scaled to cover the output; later layers are scaled from the 1920 x 1080 reference canvas.
 
 Example:
 
