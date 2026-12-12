@@ -1,13 +1,29 @@
 use std::{
     fs,
+    io::{Error as IoError, ErrorKind},
     path::{Path, PathBuf},
 };
 
-use image::{imageops, ImageResult, Rgba, RgbaImage};
+use image::{imageops, DynamicImage, ImageError, ImageReader, ImageResult, Rgba, RgbaImage};
+
+/// Reference design canvas used by layer coordinates in the manifest.
+const DESIGN_WIDTH: u32 = 1920;
+const DESIGN_HEIGHT: u32 = 1080;
+
+/// Keep the generated D3D11 texture within a practical 8K ceiling.
+/// D3D11 feature level 11 supports larger textures, but 8K is the intended
+/// high-quality ceiling for this wallpaper renderer.
+const MAX_RENDER_WIDTH: u32 = 7680;
+const MAX_RENDER_HEIGHT: u32 = 4320;
+
+/// Reject pathological source files before asking the decoder to allocate
+/// their full decoded pixel buffer. The current 26,752 x 15,056 PNG is below
+/// this ceiling and is decoded once, then reduced to the display texture size.
+const MAX_SOURCE_PIXELS: u64 = 450_000_000;
 
 /// One image layer in a wallpaper scene.
 ///
-/// Coordinates are measured from the top-left corner of the scene.
+/// Coordinates are measured in the 1920 x 1080 reference design space.
 /// Layers are composited in vector order: later layers appear above earlier ones.
 #[derive(Debug, Clone)]
 pub struct ImageLayer {
@@ -62,6 +78,28 @@ impl ImageScene {
             height,
             layers: Vec::new(),
         }
+    }
+
+    /// Selects a high-quality render texture for the current display.
+    ///
+    /// Smaller displays still render at 4K for clean downsampling. Displays
+    /// above 4K use their native size up to the 8K ceiling. The aspect ratio
+    /// is preserved, including ultrawide displays.
+    pub fn recommended_render_size(display_width: u32, display_height: u32) -> (u32, u32) {
+        let width = display_width.max(1);
+        let height = display_height.max(1);
+
+        let minimum_scale = (3840.0 / width as f64)
+            .max(2160.0 / height as f64)
+            .max(1.0);
+        let maximum_scale = (MAX_RENDER_WIDTH as f64 / width as f64)
+            .min(MAX_RENDER_HEIGHT as f64 / height as f64);
+        let scale = minimum_scale.min(maximum_scale);
+
+        (
+            ((width as f64 * scale).round() as u32).clamp(1, MAX_RENDER_WIDTH),
+            ((height as f64 * scale).round() as u32).clamp(1, MAX_RENDER_HEIGHT),
+        )
     }
 
     pub fn add_layer(&mut self, layer: ImageLayer) {
@@ -144,21 +182,85 @@ impl ImageScene {
         Ok(scene)
     }
 
-    /// Loads and alpha-composites visible layers into one RGBA image.
+    /// Decodes a source image with an explicit pixel ceiling.
     ///
-    /// Layers outside the scene bounds are clipped. A later layer is drawn
-    /// above an earlier layer. The opaque canvas prevents undefined transparent
-    /// pixels from appearing as desktop artifacts in the current D3D11 renderer.
+    /// The image crate's normal allocation limit is lower than many genuine
+    /// high-resolution wallpaper sources. We inspect dimensions first, reject
+    /// extreme files, then permit the current high-resolution source to decode.
+    fn decode_layer(path: &Path) -> ImageResult<DynamicImage> {
+        let (width, height) = image::image_dimensions(path)?;
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels > MAX_SOURCE_PIXELS {
+            return Err(ImageError::IoError(IoError::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "图片像素数量过大：{} x {}（{} 百万像素），上限为 {} 百万像素",
+                    width,
+                    height,
+                    pixels / 1_000_000,
+                    MAX_SOURCE_PIXELS / 1_000_000
+                ),
+            )));
+        }
+
+        let mut reader = ImageReader::open(path)?;
+        reader.no_limits();
+        reader.decode()
+    }
+
+    /// Loads and alpha-composites visible layers into one high-quality RGBA image.
+    ///
+    /// The first layer is treated as the scene background and resized to cover
+    /// the complete output. Further layers are scaled from the 1920 x 1080
+    /// reference canvas, preserving their relative size and manifest position.
+    /// Lanczos3 is used for high-quality downscaling and upscaling.
     pub fn compose(&self) -> ImageResult<RgbaImage> {
         let mut canvas =
             RgbaImage::from_pixel(self.width, self.height, Rgba([0, 0, 0, 255]));
 
-        for layer in &self.layers {
+        let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
+            .min(self.height as f64 / DESIGN_HEIGHT as f64);
+
+        for (index, layer) in self.layers.iter().enumerate() {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
 
-            let mut image = image::open(&layer.source)?.to_rgba8();
+            let decoded = Self::decode_layer(&layer.source)?;
+            let mut image = if index == 0 {
+                decoded
+                    .resize_to_fill(
+                        self.width,
+                        self.height,
+                        imageops::FilterType::Lanczos3,
+                    )
+                    .to_rgba8()
+            } else {
+                let target_width = (decoded.width() as f64 * design_scale)
+                    .round()
+                    .max(1.0) as u32;
+                let target_height = (decoded.height() as f64 * design_scale)
+                    .round()
+                    .max(1.0) as u32;
+
+                let fit_scale = (self.width as f64 / target_width as f64)
+                    .min(self.height as f64 / target_height as f64)
+                    .min(1.0);
+                let target_width = (target_width as f64 * fit_scale)
+                    .round()
+                    .max(1.0) as u32;
+                let target_height = (target_height as f64 * fit_scale)
+                    .round()
+                    .max(1.0) as u32;
+
+                decoded
+                    .resize(
+                        target_width,
+                        target_height,
+                        imageops::FilterType::Lanczos3,
+                    )
+                    .to_rgba8()
+            };
 
             if layer.opacity < 255 {
                 for pixel in image.pixels_mut() {
@@ -167,7 +269,9 @@ impl ImageScene {
                 }
             }
 
-            imageops::overlay(&mut canvas, &image, layer.x, layer.y);
+            let x = (layer.x as f64 * design_scale).round() as i64;
+            let y = (layer.y as f64 * design_scale).round() as i64;
+            imageops::overlay(&mut canvas, &image, x, y);
         }
 
         Ok(canvas)
@@ -180,8 +284,8 @@ mod tests {
 
     #[test]
     fn scene_starts_with_requested_dimensions_and_no_layers() {
-        let scene = ImageScene::new(1920, 1080);
-        assert_eq!((scene.width, scene.height), (1920, 1080));
+        let scene = ImageScene::new(3840, 2160);
+        assert_eq!((scene.width, scene.height), (3840, 2160));
         assert!(scene.layers.is_empty());
     }
 
@@ -196,6 +300,20 @@ mod tests {
         assert_eq!(layer.y, 80);
         assert_eq!(layer.opacity, 180);
         assert!(!layer.visible);
+    }
+
+    #[test]
+    fn recommended_size_uses_4k_minimum_and_8k_ceiling() {
+        assert_eq!(ImageScene::recommended_render_size(1920, 1080), (3840, 2160));
+        assert_eq!(ImageScene::recommended_render_size(3840, 2160), (3840, 2160));
+        assert_eq!(ImageScene::recommended_render_size(7680, 4320), (7680, 4320));
+        assert_eq!(ImageScene::recommended_render_size(15360, 8640), (7680, 4320));
+    }
+
+    #[test]
+    fn recommended_size_preserves_ultrawide_aspect_ratio() {
+        let (width, height) = ImageScene::recommended_render_size(3440, 1440);
+        assert_eq!((width, height), (5160, 2160));
     }
 
     #[test]
