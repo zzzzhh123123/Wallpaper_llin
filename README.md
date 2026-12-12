@@ -14,7 +14,7 @@ RustWallpaper is a **single integrated application**. The default startup mode i
 
 ## Current implementation
 
-The application loads `assets/wallpaper/image.png`, creates a Direct3D 11 device and swap chain, uploads the image as a GPU texture, and renders it at the primary display resolution.
+The application reads ordered image layers from `config/layers.txt`, alpha-composites visible layers on the CPU, uploads the composed RGBA image as a Direct3D 11 texture, and renders it at the primary display resolution. If the layer manifest is absent, it falls back to `assets/wallpaper/image.png`.
 
 The current phase adds Windows desktop attachment:
 
@@ -57,10 +57,35 @@ Default application settings are stored in `config/wallpaper.json`. The versione
 1. Project bootstrap and baseline build — complete
 2. Direct3D 11 renderer module organization — complete
 3. Windows desktop wallpaper attachment — implementation in progress; local validation required
-4. Multi-layer image composition — foundational scene/layer model and CPU alpha composition in progress
+4. Multi-layer image composition — manifest-driven CPU alpha composition connected to D3D11; local validation required
 5. Keyframe animation
 6. Video playback and mixed animation
 7. egui editor and system-tray controls
 8. Performance tuning and packaging
 
 Keep each phase independently buildable and testable.
+
+## Image layers
+
+Edit `config/layers.txt` to define the scene. Each non-comment line uses:
+
+```text
+image-path|x|y|opacity|visible
+```
+
+- Paths are relative to the project root unless absolute.
+- Coordinates are pixels from the top-left corner of the desktop scene.
+- Opacity is from `0` (transparent) to `255` (opaque).
+- Visibility accepts `true` or `false`.
+- Layers are drawn in file order: later lines appear above earlier lines.
+- Use a full-size background image as the first layer, then transparent PNG character/foreground images on later lines.
+
+Example:
+
+```text
+assets/wallpaper/background.png|0|0|255|true
+assets/wallpaper/character.png|500|120|255|true
+assets/wallpaper/foreground.png|0|0|220|true
+```
+
+The example paths are placeholders; add your own image files before enabling those lines. The repository's default manifest references the existing `image.png`.
