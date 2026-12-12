@@ -2,6 +2,8 @@
 
 use std::{ffi::c_void, path::Path};
 
+use crate::scene::{ImageLayer, ImageScene};
+
 use windows::{
     core::{BOOL, Error, PCSTR, PCWSTR},
     Win32::{
@@ -377,11 +379,42 @@ pub fn run() -> windows::core::Result<()> {
         let swap_chain = swap_chain_option.ok_or_else(Error::from_thread)?;
         println!("DXGI SwapChain: SUCCESS");
 
-        // 从独立纹理模块加载 PNG 并创建 GPU 纹理资源。
-        let (wallpaper_view, image_width, image_height) =
-            super::texture::load_png_texture(&device, &image_path)?;
-        println!("Wallpaper PNG: {} x {}", image_width, image_height);
-        println!("PNG Texture: CREATED");
+        // 从图层清单读取图片，先在 CPU 合成，再将最终 RGBA 画面上传到 GPU。
+        let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest_path = project_root.join("config").join("layers.txt");
+        let scene = if manifest_path.exists() {
+            ImageScene::from_manifest(
+                screen_width as u32,
+                screen_height as u32,
+                &manifest_path,
+                project_root,
+            )
+            .map_err(|message| {
+                eprintln!("{message}");
+                Error::from_thread()
+            })?
+        } else {
+            eprintln!("未找到图层清单，回退到单图壁纸。");
+            let mut fallback = ImageScene::new(screen_width as u32, screen_height as u32);
+            fallback.add_layer(ImageLayer::new(&image_path));
+            fallback
+        };
+
+        let composed_image = scene.compose().map_err(|error| {
+            eprintln!("图层图片合成失败：{error}");
+            Error::from_thread()
+        })?;
+        let image_width = composed_image.width();
+        let image_height = composed_image.height();
+        let (wallpaper_view, _, _) = super::texture::create_rgba_texture(
+            &device,
+            image_width,
+            image_height,
+            composed_image.as_raw(),
+        )?;
+        println!("Scene layers: {}", scene.layers.len());
+        println!("Composed wallpaper: {} x {}", image_width, image_height);
+        println!("D3D11 RGBA Scene Texture: CREATED");
 
         // 运行时编译顶点着色器和像素着色器。
         let vertex_blob = compile_shader(SHADER_SOURCE, b"VSMain\0", b"vs_4_0\0")?;
