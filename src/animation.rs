@@ -24,7 +24,7 @@ pub enum LoopMode {
     Loop,
     /// Play forward, then backward, repeatedly.
     PingPong,
-
+}
 
 /// How a keyframe transitions toward the next keyframe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
