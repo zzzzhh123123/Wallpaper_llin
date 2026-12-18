@@ -230,7 +230,7 @@ impl WallpaperEditor {
                 let y = scene_rect.top() + scene_rect.height() * i as f32 / 4.0;
                 painter.line_segment(
                     [Pos2::new(x, scene_rect.top()), Pos2::new(x, scene_rect.bottom())],
-                    Stroke::new(1.0, grid_color),
+                    Stroke::new(1.0_f32, grid_color),
                 );
                 painter.line_segment(
                     [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
@@ -249,8 +249,8 @@ impl WallpaperEditor {
                 continue;
             }
 
-            let layer = &mut self.layers[index];
             let is_background = self.layers[..index].iter().all(|item| !item.visible);
+            let layer = &mut self.layers[index];
             let image_size = if is_background {
                 scene_size
             } else {
@@ -293,7 +293,7 @@ impl WallpaperEditor {
                 painter.rect_stroke(
                     image_rect,
                     0.0,
-                    Stroke::new(2.0, Color32::from_rgb(70, 170, 255)),
+                    Stroke::new(2.0_f32, Color32::from_rgb(70, 170, 255)),
                     egui::StrokeKind::Inside,
                 );
 
