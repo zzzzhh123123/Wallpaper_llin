@@ -1,4 +1,4 @@
-mod image_preview;
+pub(crate) mod image_preview;
 
 use std::{
     fs,
