@@ -150,7 +150,8 @@ impl TimelineEditor {
         let x = rect.left() + rect.width() * self.playhead as f32 / duration as f32;
         p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             egui::Stroke::new(2.0, egui::Color32::YELLOW));
-        for (li, layer) in self.layers.iter().enumerate() {
+        for li in 0..self.layers.len() {
+            let layer = self.layers[li].clone();
             ui.label(format!("{}  [{}]", layer.name, layer.id));
             let track = self.doc.tracks.iter().find(|t| t.layer_id == layer.id);
             ui.horizontal_wrapped(|ui| {
@@ -200,18 +201,20 @@ impl eframe::App for TimelineEditor {
         });
         egui::SidePanel::left("timeline-layer-list").show(ctx, |ui| {
             ui.heading("图层");
-            for (i, layer) in self.layers.iter().enumerate() {
-                if ui.selectable_label(self.layer == i, &layer.name).clicked() { self.layer = i; self.frame = None; }
+            for i in 0..self.layers.len() {
+                let name = self.layers[i].name.clone();
+                if ui.selectable_label(self.layer == i, &name).clicked() { self.layer = i; self.frame = None; }
             }
             ui.separator();
             ui.small("图层 ID 由相对路径生成；重命名或移动图片会改变 ID。");
         });
         egui::SidePanel::right("timeline-key-properties").default_width(230.0).show(ctx, |ui| {
             ui.heading("关键帧属性");
+            let duration_ms = self.doc.duration_ms;
             if let (Some(ti), Some(ki)) = (self.track_index(), self.frame) {
                 if let Some(frame) = self.doc.tracks.get_mut(ti).and_then(|t| t.keyframes.get_mut(ki)) {
                     ui.add(egui::DragValue::new(&mut frame.time_ms).speed(10).prefix("时间 ms "));
-                    frame.time_ms = frame.time_ms.min(self.doc.duration_ms);
+                    frame.time_ms = frame.time_ms.min(duration_ms);
                     egui::ComboBox::from_id_salt("interpolation").selected_text(format!("{:?}", frame.interpolation)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut frame.interpolation, Interpolation::Step, "阶梯");
                         ui.selectable_value(&mut frame.interpolation, Interpolation::Linear, "线性");
@@ -238,13 +241,14 @@ impl eframe::App for TimelineEditor {
                 if ui.button("导入文件").clicked() { self.import_file(); }
             });
             ui.add(egui::TextEdit::multiline(&mut self.pasted).desired_rows(5).hint_text("在此粘贴 AI 返回的 JSON"));
-            if let Some(candidate) = &self.proposal {
+            if let Some(candidate) = self.proposal.clone() {
                 ui.group(|ui| {
                     ui.label(format!("待审方案：{} 条轨道，{} 个关键帧",
                         candidate.tracks.len(), candidate.tracks.iter().map(|t| t.keyframes.len()).sum::<usize>()));
                     ui.horizontal(|ui| {
                         if ui.button("接受方案").clicked() {
-                            self.doc = self.proposal.take().unwrap();
+                            self.doc = candidate.clone();
+                            self.proposal = None;
                             self.playhead = 0; self.frame = None;
                             self.status = "已接受方案；请检查后保存。".into();
                         }
