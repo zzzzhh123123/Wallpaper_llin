@@ -499,7 +499,9 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_HEIGHT = image_height;
 
         crate::system::desktop::attach_to_desktop(hwnd, screen_width, screen_height)?;
-        crate::system::tray::install(hwnd)?;
+        if let Err(error) = crate::system::tray::install(hwnd) {
+            eprintln!("托盘图标暂时不可用，壁纸仍会继续播放：{error}");
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
 
