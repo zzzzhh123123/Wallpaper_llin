@@ -279,7 +279,7 @@ impl WallpaperEditor {
         let player = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()) };
         if !player.0.is_null() {
             let _ = unsafe {
-                PostMessageW(player, WM_CLOSE, WPARAM(0), LPARAM(0))
+                PostMessageW(Some(player), WM_CLOSE, WPARAM(0), LPARAM(0))
             };
             thread::sleep(Duration::from_millis(250));
         }
