@@ -1,34 +1,57 @@
-# AI-assisted animation workflow
+# Open AI collaboration and manual animation workflow
 
-This document defines a provider-neutral workflow for creating RustWallpaper animations with external AI tools. It is designed for users who have separate background and character images and do not know how to author keyframes manually.
+## Product intent
 
-## Product principle
+RustWallpaper must support three equally valid creation paths:
 
-RustWallpaper remains the project editor and playback runtime. External AI tools may propose motion, timing, and keyframes, but they do not directly modify the wallpaper renderer or execute generated code.
+1. **Manual only:** the user creates and edits every keyframe inside RustWallpaper. No AI, account, network connection, API key, or paid service is needed.
+2. **Copy-and-paste AI collaboration:** the user opens any AI product independently (ChatGPT, Claude, Gemini, GLM, a local model, or another assistant), copies a task brief from RustWallpaper, asks that AI to create a reusable animation proposal, then pastes or imports the result back into RustWallpaper. RustWallpaper does not call that AI.
+3. **File-based collaboration:** the user exports a portable project brief and layer manifest, gives selected files to an AI or another person, and imports the returned animation file.
 
-The first integration should be file-based and provider-neutral:
-1. RustWallpaper exports an animation brief and the exact layer IDs/properties available in the current project.
-2. The user gives that brief, plus optional reference images, to any AI that can produce structured JSON.
-3. The AI returns an `animation.json` proposal.
-4. RustWallpaper imports the proposal, validates it, previews it, and lets the user adjust it.
-5. The user saves and applies the validated project.
+These paths must use the same documented animation format so that AI-created work remains editable by hand and can be shared with other users. The application must not depend on a particular AI provider.
 
-This avoids requiring an API key, a paid AI service, or a particular model. A direct AI API connection can be added later as an optional adapter.
+## Explicit non-goals for the first implementation
 
-## Phase 8 scope
+- No built-in AI API calls, API-key settings, provider login, or model billing.
+- No automatic upload of source images, project files, or personal data.
+- No requirement that a user has an AI account.
+- No generated executable code or scripts from AI.
+- No claim that a JSON animation can create new image detail, independently animate parts of a flattened character, or produce a video by itself.
 
-Phase 8 should build the timeline foundation and the AI hand-off format together:
+## Recommended user experience
 
-- A timeline ruler, playhead, duration and FPS controls.
+### A. Create manually
+
+The user can add, move, edit, and delete keyframes in the timeline. Each operation is available without opening the AI panel. The same animation document is saved whether it was made manually or imported from an AI.
+
+### B. Ask any AI using copy and paste
+
+The AI collaboration panel should provide:
+- **复制项目说明** — copies canvas dimensions, duration, FPS, loop mode, visual goal, and constraints.
+- **复制图层清单** — copies stable layer IDs, names, supported properties, and base transforms. Do not include absolute file paths.
+- **复制完整 AI 任务** — combines the project brief, layer list, schema rules, and a reusable prompt into one clipboard-ready text.
+- **粘贴 AI 结果** — accepts JSON copied from any AI. It should tolerate a surrounding Markdown code fence, but validate the extracted JSON strictly.
+- **导入 JSON 文件** — imports a saved result when the AI provides a file rather than text.
+- **预览 / 对比 / 接受 / 拒绝** — preview the proposed changes before applying them. Never silently replace the current animation.
+
+The user independently chooses which AI service to open and what information or reference images to share. The app only copies text to the clipboard or saves files locally; it does not contact the AI service.
+
+### C. Share work with another person
+
+An animation should be shareable as a portable `animation.json` file, with a small README describing the canvas assumptions and required layer IDs. A recipient can import it into a project with matching layer IDs, inspect it, edit it, and save a new copy. If IDs do not match, show a layer-mapping screen rather than silently applying tracks to the wrong image.
+
+## Phase 8 timeline scope
+
+- Timeline ruler, playhead, duration and FPS controls.
 - Play, pause, stop, and loop-mode controls for editor preview.
 - Per-layer tracks and keyframe markers.
-- Selecting a marker and editing its time, interpolation, and property values.
-- Add, update, move, and delete keyframes without creating duplicate timestamps.
+- Select a marker and edit its time, interpolation, and property values.
+- Add, update, move, duplicate, and delete keyframes.
+- Prevent duplicate timestamps on the same track, or present a clear merge/replace choice.
 - Import/export the versioned animation JSON document.
-- An **AI 协作** panel that exports a brief and imports an AI-produced JSON file.
-- Validation messages for unknown layer IDs, duplicate tracks, invalid values, unsupported schema versions, and keyframes outside the timeline.
-
-The first version should not attempt to connect to a specific AI provider or generate video. It should make the project portable so the user can work with ChatGPT, other online assistants, or local models.
+- AI collaboration panel with copy buttons and paste/import actions.
+- Validate unknown layer IDs, duplicate tracks, invalid values, unsupported schema versions, and keyframes outside the timeline.
+- Preserve the current animation until the user explicitly accepts an imported proposal.
 
 ## Current animation JSON contract
 
@@ -41,7 +64,7 @@ The current Rust model uses:
 - Each keyframe has `time_ms`, `interpolation` (`step`, `linear`, or `ease_in_out`), and optional `values`.
 - Supported values are `x`, `y`, `scale`, `opacity`, `rotation_deg`, and `visible`.
 
-Example proposal (the IDs are illustrative; an AI must use the IDs exported by the actual project):
+Example (IDs are illustrative; an AI must use IDs copied from the actual project):
 
 ```json
 {
@@ -74,38 +97,43 @@ Example proposal (the IDs are illustrative; an AI must use the IDs exported by t
 }
 ```
 
-The example is a subtle vertical drift only. It is not a claim that the current renderer already plays animation on the desktop. Rotation and more complex deformation must not be advertised as working until the renderer supports them.
+This example only describes subtle whole-layer vertical drift and scale. It does not imply that desktop GPU playback, rotation, mesh deformation, eye blinking, or hair simulation is already implemented. Those require separate renderer or asset capabilities.
 
-## AI hand-off package
+## Copy-ready AI prompt template
 
-The exported collaboration package should contain:
-- `animation_brief.md`: canvas size, duration, FPS, loop mode, visual intent, and user constraints.
-- `layers.json`: stable layer IDs, human-readable names, source dimensions, base positions, scale, opacity, and visibility. Do not expose absolute local file paths.
-- `animation.schema.json` or an equivalent concise schema guide.
-- Optional small preview images, only when the user chooses to include them.
+The app should generate a prompt populated with the real project data. The following is the generic base:
 
-The AI should return only a proposed `animation.json` (or a clearly delimited JSON block). It must not invent layer IDs or properties. The application must validate the result before applying it. The original images and existing project files remain unchanged until the user explicitly accepts and saves the proposal.
-
-## Suggested prompt template
-
-> You are helping create a subtle, seamless 2D live-wallpaper animation for RustWallpaper. Use only the layer IDs and properties in the supplied project brief. Return a version-1 RustWallpaper animation JSON document, not code and not a video.
+> You are helping create an editable 2D live-wallpaper animation for RustWallpaper. Do not write code and do not call any API. Use only the layer IDs and properties in the project brief below.
 >
-> Prefer restrained motion that preserves the original illustration: slow breathing-like scale changes, gentle vertical drift, and small opacity/visibility changes only when they make visual sense. Keep the background stable unless the brief explicitly asks for camera movement. Make the first and last poses match for a seamless loop. Avoid large jumps, fast motion, exaggerated deformation, and unsupported properties.
+> Create a restrained, seamless loop that preserves the original artwork. Keep the background stable unless camera movement is explicitly requested. Use a small number of keyframes and smooth `ease_in_out` interpolation for gentle motion. Make the first and last poses match where a seamless loop is requested.
 >
-> Use keyframes sparingly. Keep all times within the supplied duration, use the supplied FPS and loop mode, and choose `ease_in_out` for gentle movement. Do not invent layer IDs. If the requested effect cannot be represented by the available properties, explain that limitation instead of fabricating fields.
+> Return one valid RustWallpaper version-1 animation JSON document. Keep all keyframe times within the specified duration. Do not invent layer IDs, unsupported properties, or image layers. If an effect cannot be represented by the available properties (for example, independently moving hair or blinking eyes on a single flattened character image), explain the limitation and do not fake it with unrelated transforms.
 >
-> Return valid JSON matching the supplied RustWallpaper schema. Do not include Markdown fences or commentary in the JSON response.
+> Return the JSON only. The user will review, preview, and edit it before accepting it.
 
-## Safety and reliability boundaries
+## Layer IDs and portability
 
-- Treat AI output as an untrusted proposal, never as executable code.
-- Parse and validate it locally before preview or save.
-- Reject unknown layer IDs and unsupported schema versions; show actionable error messages.
-- Never send source images or project files to an external AI automatically. The user chooses what to export and which service receives it.
-- Never store API keys in the project, animation JSON, or exported collaboration package.
-- Preserve the last saved animation if an imported proposal fails validation.
-- Provide a manual editing path for every AI-generated keyframe so the user is not dependent on AI.
+- Every layer needs a stable, unique ID that survives save/reopen and project export/import.
+- Display names may change; IDs must not change just because a user renames a layer.
+- The portable manifest may include IDs, names, source dimensions, canvas-relative transform, opacity, visibility, and supported capabilities.
+- Do not export absolute local paths, usernames, or machine-specific directories.
+- On import into a different project, compare IDs and show explicit mapping for unmatched layers.
+- A shareable animation is a proposal for matching layer IDs and coordinate conventions, not a self-contained copy of copyrighted/source artwork.
 
-## Later optional integrations
+## Asset limitations and future AI-assisted preparation
 
-After the file-based workflow is stable, optional adapters may support OpenAI-compatible APIs, other provider APIs, or local models. Provider configuration must be user-controlled, credentials stored outside project files, and no provider required for core editing or playback.
+A single flattened character image can be moved, scaled, rotated, and faded as one layer. It cannot independently animate eyes, hair, clothing, or limbs without separated assets, masks, or a mesh/rig system. RustWallpaper may later offer an optional workflow for users to manually split assets or use an external AI/image editor to prepare separate transparent PNG layers. The user must review those assets before import. No automatic external upload is allowed.
+
+## Validation and reliability
+
+- Treat AI output as untrusted data, never executable code.
+- Parse and validate locally before preview or save.
+- Reject unsupported schema versions and invalid numeric values with actionable messages.
+- Never run scripts returned by an AI.
+- Never overwrite the last saved animation when an import fails.
+- Keep manual controls available for every supported property.
+- The app remains fully usable offline without AI.
+
+## Future optional integrations
+
+Direct provider APIs are outside the initial design. If ever considered later, they must be strictly optional and must not replace the copy/paste and manual workflows.
