@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
 };
 
 use eframe::egui;
@@ -70,6 +70,7 @@ pub struct WallpaperEditor {
     selected: Option<usize>,
     status: String,
     show_grid: bool,
+    wallpaper_process: Option<Child>,
 }
 
 fn configure_chinese_font(ctx: &egui::Context) -> bool {
@@ -158,6 +159,7 @@ impl WallpaperEditor {
                 "未找到可用的中文字体，请确认 Windows 已安装简体中文字体。".to_string()
             },
             show_grid: false,
+            wallpaper_process: None,
         }
     }
 
@@ -239,15 +241,30 @@ impl WallpaperEditor {
         Ok(())
     }
 
-    fn apply_to_desktop(&mut self, ctx: &egui::Context) {
+    fn apply_to_desktop(&mut self) {
         if let Err(error) = self.save() {
             self.status = error;
             return;
         }
 
+        // Do not launch a second renderer when the current wallpaper process
+        // is still alive. Keep the editor open so the user can continue editing.
+        if let Some(process) = self.wallpaper_process.as_mut() {
+            match process.try_wait() {
+                Ok(None) => {
+                    self.status = "壁纸已在运行，配置已保存；编辑器保持打开。".to_string();
+                    return;
+                }
+                Ok(Some(_)) | Err(_) => self.wallpaper_process = None,
+            }
+        }
+
         match std::env::current_exe() {
             Ok(executable) => match Command::new(executable).spawn() {
-                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(process) => {
+                    self.wallpaper_process = Some(process);
+                    self.status = "已启动桌面壁纸。编辑器保持打开；系统托盘入口将在后续版本接入。".to_string();
+                }
                 Err(error) => self.status = format!("配置已保存，但启动壁纸失败：{error}"),
             },
             Err(error) => self.status = format!("无法定位程序文件：{error}"),
@@ -269,22 +286,6 @@ impl WallpaperEditor {
         let origin = canvas_rect.min + (canvas_rect.size() - scene_size) * 0.5;
         let scene_rect = Rect::from_min_size(origin, scene_size);
         painter.rect_filled(scene_rect, 0.0, Color32::from_rgb(38, 44, 54));
-
-        if self.show_grid {
-            let grid_color = Color32::from_white_alpha(28);
-            for i in 1..4 {
-                let x = scene_rect.left() + scene_rect.width() * i as f32 / 4.0;
-                let y = scene_rect.top() + scene_rect.height() * i as f32 / 4.0;
-                painter.line_segment(
-                    [Pos2::new(x, scene_rect.top()), Pos2::new(x, scene_rect.bottom())],
-                    Stroke::new(1.0_f32, grid_color),
-                );
-                painter.line_segment(
-                    [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
-                    Stroke::new(1.0_f32, grid_color),
-                );
-            }
-        }
 
         for index in 0..self.layers.len() {
             if !self.layers[index].visible {
@@ -364,6 +365,30 @@ impl WallpaperEditor {
             }
         }
 
+        // Draw the grid after the image layers so it remains visible above
+        // the full-screen background texture.
+        if self.show_grid {
+            let grid_color = Color32::from_white_alpha(105);
+            for i in 1..4 {
+                let x = scene_rect.left() + scene_rect.width() * i as f32 / 4.0;
+                let y = scene_rect.top() + scene_rect.height() * i as f32 / 4.0;
+                painter.line_segment(
+                    [Pos2::new(x, scene_rect.top()), Pos2::new(x, scene_rect.bottom())],
+                    Stroke::new(1.25_f32, grid_color),
+                );
+                painter.line_segment(
+                    [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
+                    Stroke::new(1.25_f32, grid_color),
+                );
+            }
+            painter.rect_stroke(
+                scene_rect,
+                0.0,
+                Stroke::new(1.5_f32, Color32::from_white_alpha(150)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
         if self.layers.is_empty() {
             painter.text(
                 scene_rect.center(),
@@ -397,11 +422,17 @@ impl eframe::App for WallpaperEditor {
                         self.status = error;
                     }
                 }
-                if ui.button("网格").clicked() {
+                let grid_label = if self.show_grid { "网格：已开启" } else { "网格：已关闭" };
+                if ui.selectable_label(self.show_grid, grid_label).clicked() {
                     self.show_grid = !self.show_grid;
+                    self.status = if self.show_grid {
+                        "已开启画布辅助网格。".to_string()
+                    } else {
+                        "已关闭画布辅助网格。".to_string()
+                    };
                 }
                 if ui.button("应用到桌面").clicked() {
-                    self.apply_to_desktop(ctx);
+                    self.apply_to_desktop();
                 }
             });
         });
