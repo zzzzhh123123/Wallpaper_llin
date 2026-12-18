@@ -215,14 +215,17 @@ impl TimelineEditor {
             visible: Some(current.visible),
         };
 
-        let track_index = match self.doc.tracks.iter().position(|track| track.layer_id == layer_id) {
+        // When an AI proposal is being previewed, edit that proposal rather
+        // than silently changing the accepted document underneath it.
+        let target_doc = self.proposal.as_mut().unwrap_or(&mut self.doc);
+        let track_index = match target_doc.tracks.iter().position(|track| track.layer_id == layer_id) {
             Some(index) => index,
             None => {
-                self.doc.tracks.push(LayerTrack { layer_id, keyframes: Vec::new() });
-                self.doc.tracks.len() - 1
+                target_doc.tracks.push(LayerTrack { layer_id, keyframes: Vec::new() });
+                target_doc.tracks.len() - 1
             }
         };
-        let track = &mut self.doc.tracks[track_index];
+        let track = &mut target_doc.tracks[track_index];
         let key_index = if let Some(index) = track.keyframes.iter().position(|key| key.time_ms == time) {
             track.keyframes[index].values.x = values.x;
             track.keyframes[index].values.y = values.y;
@@ -247,7 +250,9 @@ impl TimelineEditor {
     }
 
     fn draw_preview(&mut self, ui: &mut egui::Ui) {
-        let preview_doc = self.proposal.as_ref().unwrap_or(&self.doc);
+        // Own a snapshot so pointer interaction can safely update self.doc or
+        // self.proposal while this frame is being drawn.
+        let preview_doc = self.proposal.clone().unwrap_or_else(|| self.doc.clone());
         let width = ui.available_width().max(240.0).min(900.0);
         let height = width * 9.0 / 16.0;
         let (canvas, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -264,7 +269,7 @@ impl TimelineEditor {
         // Register hit targets in layer order so the visually uppermost layer
         // receives the mouse first. The background can also be repositioned.
         for index in 0..self.layers.len() {
-            let layer = &self.layers[index];
+            let layer = self.layers[index].clone();
             let Some(texture) = layer.texture.as_ref() else { continue };
             let state = preview_doc.evaluate_layer(&layer.id, time, layer.base);
             if !state.visible || state.opacity <= 0.0 { continue; }
