@@ -205,7 +205,9 @@ impl TimelineEditor {
     ) {
         let Some(layer) = self.layers.get(layer_index) else { return };
         let layer_id = layer.id.clone();
-        let time = self.playhead.min(self.doc.duration_ms);
+        let target_duration = self.proposal.as_ref()
+            .map_or(self.doc.duration_ms, |document| document.duration_ms);
+        let time = self.playhead.min(target_duration);
         let values = KeyframeValues {
             x: Some(x),
             y: Some(y),
@@ -217,7 +219,10 @@ impl TimelineEditor {
 
         // When an AI proposal is being previewed, edit that proposal rather
         // than silently changing the accepted document underneath it.
-        let target_doc = self.proposal.as_mut().unwrap_or(&mut self.doc);
+        let target_doc = match self.proposal.as_mut() {
+            Some(document) => document,
+            None => &mut self.doc,
+        };
         let track_index = match target_doc.tracks.iter().position(|track| track.layer_id == layer_id) {
             Some(index) => index,
             None => {
