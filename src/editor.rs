@@ -391,24 +391,46 @@ impl WallpaperEditor {
                         let mut best_x = 12.0_f32;
                         let mut best_y = 12.0_f32;
                         for (other_index, other_x, other_y, other_w, other_h, visible) in &other_bounds {
-                            if *other_index == index || !visible { continue; }
-                            for candidate in [
-                                *other_x,
-                                *other_x + *other_w,
-                                *other_x - moving_width,
-                                *other_x + *other_w - moving_width,
-                            ] {
-                                let distance = (candidate - snap_x).abs();
-                                if distance < best_x { best_x = distance; snap_x = candidate; }
+                            // The background is a full-canvas crop, not a normal
+                            // movable layer and therefore is not a snap target.
+                            if *other_index == 0 || *other_index == index || !visible {
+                                continue;
                             }
-                            for candidate in [
-                                *other_y,
-                                *other_y + *other_h,
-                                *other_y - moving_height,
-                                *other_y + *other_h - moving_height,
-                            ] {
-                                let distance = (candidate - snap_y).abs();
-                                if distance < best_y { best_y = distance; snap_y = candidate; }
+
+                            let vertical_overlap =
+                                proposed_y as f32 < *other_y + *other_h
+                                && proposed_y as f32 + moving_height > *other_y;
+                            if vertical_overlap {
+                                for candidate in [
+                                    *other_x,
+                                    *other_x + *other_w,
+                                    *other_x - moving_width,
+                                    *other_x + *other_w - moving_width,
+                                ] {
+                                    let distance = (candidate - snap_x).abs();
+                                    if distance < best_x {
+                                        best_x = distance;
+                                        snap_x = candidate;
+                                    }
+                                }
+                            }
+
+                            let horizontal_overlap =
+                                proposed_x as f32 < *other_x + *other_w
+                                && proposed_x as f32 + moving_width > *other_x;
+                            if horizontal_overlap {
+                                for candidate in [
+                                    *other_y,
+                                    *other_y + *other_h,
+                                    *other_y - moving_height,
+                                    *other_y + *other_h - moving_height,
+                                ] {
+                                    let distance = (candidate - snap_y).abs();
+                                    if distance < best_y {
+                                        best_y = distance;
+                                        snap_y = candidate;
+                                    }
+                                }
                             }
                         }
                         layer.x = if best_x < 12.0 { snap_x.round() as i64 } else { proposed_x };
