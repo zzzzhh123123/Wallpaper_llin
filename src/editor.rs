@@ -249,15 +249,16 @@ impl WallpaperEditor {
 
         // Do not launch a second renderer when the current wallpaper process
         // is still alive. Keep the editor open so the user can continue editing.
-        if let Some(process) = self.wallpaper_process.as_mut() {
-            match process.try_wait() {
-                Ok(None) => {
-                    self.status = "壁纸已在运行，配置已保存；编辑器保持打开。".to_string();
-                    return;
-                }
-                Ok(Some(_)) | Err(_) => self.wallpaper_process = None,
-            }
+        let wallpaper_is_running = self
+            .wallpaper_process
+            .as_mut()
+            .is_some_and(|process| matches!(process.try_wait(), Ok(None)));
+
+        if wallpaper_is_running {
+            self.status = "壁纸已在运行，配置已保存；编辑器保持打开。".to_string();
+            return;
         }
+        self.wallpaper_process = None;
 
         match std::env::current_exe() {
             Ok(executable) => match Command::new(executable).spawn() {
