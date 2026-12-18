@@ -646,16 +646,19 @@ impl eframe::App for WallpaperEditor {
                             .and_then(|value| value.to_str())
                             .unwrap_or("图片图层"),
                     );
-                    ui.push_id(("selected-layer-visibility", index), |ui| {
-                        let changed = ui.checkbox(&mut layer.visible, "显示此图层").changed();
-                        if changed {
-                            self.status = format!(
-                                "图层「{}」现在{}。",
-                                layer.source.file_name().and_then(|value| value.to_str()).unwrap_or("图片图层"),
-                                if layer.visible { "显示" } else { "隐藏" }
-                            );
-                        }
-                    });
+                    let visibility_changed = ui
+                        .push_id(("selected-layer-visibility", index), |ui| {
+                            ui.checkbox(&mut layer.visible, "显示此图层")
+                        })
+                        .inner
+                        .changed();
+                    if visibility_changed {
+                        self.status = format!(
+                            "图层「{}」现在{}。",
+                            layer.source.file_name().and_then(|value| value.to_str()).unwrap_or("图片图层"),
+                            if layer.visible { "显示" } else { "隐藏" }
+                        );
+                    }
                     ui.label("位置坐标（可拖动滑块，也可输入数值）");
                     ui.add(egui::Slider::new(&mut layer.x, -1920..=3840).text("位置 X"));
                     ui.add(egui::DragValue::new(&mut layer.x).speed(1).prefix("X："));
