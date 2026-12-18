@@ -72,8 +72,51 @@ pub struct WallpaperEditor {
     show_grid: bool,
 }
 
+fn configure_chinese_font(ctx: &egui::Context) -> bool {
+    // Prefer fonts already installed with Windows. This avoids relying on the
+    // limited Latin-only fonts bundled by egui and keeps the repository free
+    // of redistributing system fonts.
+    let windows_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let fonts_dir = windows_dir.join("Fonts");
+    let candidates = [
+        fonts_dir.join("simhei.ttf"),
+        fonts_dir.join("msyh.ttf"),
+        fonts_dir.join("Deng.ttf"),
+        fonts_dir.join("simsun.ttf"),
+    ];
+
+    for path in candidates {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "windows_chinese".to_owned(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "windows_chinese".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "windows_chinese".to_owned());
+        ctx.set_fonts(fonts);
+        return true;
+    }
+
+    false
+}
+
 impl WallpaperEditor {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let has_chinese_font = configure_chinese_font(&cc.egui_ctx);
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let manifest = project_root.join("config").join("layers.txt");
         let mut layers = Vec::new();
@@ -109,7 +152,11 @@ impl WallpaperEditor {
             project_root,
             selected: if layers.is_empty() { None } else { Some(0) },
             layers,
-            status: "把图片拖到窗口，或点击“导入图片”开始编辑。".to_string(),
+            status: if has_chinese_font {
+                "中文字体已加载。把图片拖到窗口，或点击“导入图片”开始编辑。".to_string()
+            } else {
+                "未找到可用的中文字体，请确认 Windows 已安装简体中文字体。".to_string()
+            },
             show_grid: false,
         }
     }
