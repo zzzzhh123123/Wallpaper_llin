@@ -19,7 +19,8 @@ The playback process owns the desktop renderer and Windows notification-area ico
 - Windows Imaging Component (WIC) decodes large source images directly to bounded output sizes.
 - Alpha composition and adaptive 4K-to-8K output texture sizing.
 - Image-layer editor with import, drag/drop, move, resize, visibility, order, opacity, snapping, grid, save, and apply.
-- Phase 6 adds a Windows system-tray controller with pause/resume, open-editor, and exit commands.
+- Phase 6 adds a Windows system-tray controller with pause/resume, open-editor, and exit commands; playback/editor lifecycle has been locally validated.
+- Phase 7 begins with a shared, versioned keyframe data model, validation, JSON serialization, and deterministic interpolation engine.
 
 The first manifest layer is the designated background layer. Later layers use a 1920 x 1080 reference canvas. Layer manifests support both the legacy five-column format and the six-column format with a scale multiplier.
 
@@ -82,8 +83,8 @@ The final `scale` column is optional for older manifests. Coordinates use the 19
 3. Windows desktop attachment — locally validated
 4. Adaptive high-resolution multi-layer composition — locally validated for the user's large-image workflow
 5. Visual image-layer editor — core static editing validated
-6. Windows system tray and playback/editor lifecycle — in progress
-7. Keyframe animation editor and real-time desktop playback — required next milestone
+6. Windows system tray and playback/editor lifecycle — locally validated
+7. Keyframe animation system — data model and evaluator in progress; timeline UI and GPU playback integration next
 8. Video playback, mixed media, performance tuning, and packaging
 
 Each milestone must remain independently buildable and testable.
