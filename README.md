@@ -1,53 +1,68 @@
 # RustWallpaper
 
-A native Windows wallpaper application written in Rust.
+RustWallpaper is a unified Windows live-wallpaper application written in Rust.
 
 ## Product direction
 
-RustWallpaper is a single integrated application. Normal startup plays the wallpaper; the visual editor can currently be launched with `--editor`. System-tray access will be connected in a later milestone.
+This is one integrated product with two modes, not two separate applications:
 
-- One executable: `RustWallpaper.exe`
-- Desktop wallpaper renderer: Direct3D 11
-- Visual editor: egui
-- Target: Windows 10/11 x64
+- **Normal startup:** play the current live wallpaper only. The editor UI and its preview textures are not created, keeping background memory use low.
+- **Editor mode:** launch the visual editor only when requested from the system tray (or with `--editor` during development).
+- Both modes use the same `RustWallpaper.exe` executable.
+
+The playback process owns the desktop renderer and Windows notification-area icon. The editor is an on-demand child process; closing the editor does not stop wallpaper playback.
 
 ## Current implementation
 
-The wallpaper renderer loads ordered image layers from `config/layers.txt`, uses Windows Imaging Component (WIC) to decode each layer directly at a bounded output size, performs alpha composition, uploads the result to a Direct3D 11 texture, and attaches the renderer behind desktop icons using the Explorer WorkerW host. Output textures adapt from 4K to an 8K ceiling.
+- Direct3D 11 desktop renderer attached behind desktop icons using the Explorer WorkerW host.
+- Ordered image layers loaded from `config/layers.txt`.
+- Windows Imaging Component (WIC) decodes large source images directly to bounded output sizes.
+- Alpha composition and adaptive 4K-to-8K output texture sizing.
+- Image-layer editor with import, drag/drop, move, resize, visibility, order, opacity, snapping, grid, save, and apply.
+- Phase 6 adds a Windows system-tray controller with pause/resume, open-editor, and exit commands.
 
-The first visible layer fills the scene. Later layers use a 1920 x 1080 reference canvas. Layer manifests support both the legacy five-column format and the six-column format with a scale multiplier.
+The first manifest layer is the designated background layer. Later layers use a 1920 x 1080 reference canvas. Layer manifests support both the legacy five-column format and the six-column format with a scale multiplier.
 
-## Visual editor (first milestone)
+## Editor
 
-Build and launch the editor:
+Launch manually during development:
 
 ```powershell
 cargo run --release -- --editor
 ```
 
-- Import PNG/JPG/BMP files using the file picker or drag files into the editor window.
-- Select, move, resize, show/hide, reorder, and adjust opacity for image layers.
-- Toggle a reference grid and center the selected layer.
-- Save edits back to `config/layers.txt`.
-- Apply saves the project and starts the normal wallpaper process.
+Normal wallpaper playback:
 
-The editor uses WIC to scale images during decoding and copies only bounded RGBA preview pixels into memory. Original image files remain unchanged. Wallpaper composition also decodes layers at their target output sizes instead of first allocating full-resolution RGBA copies. The current editor milestone is a functional first pass. Undo/redo, system-tray launch, live updates to an already-running wallpaper process, and animation controls are future work.
+```powershell
+cargo run --release
+```
 
-## Build
+When launched normally, the editor is not initialized. Right-click the tray icon to pause/resume playback, open the editor, or exit.
+
+## Animation editor — core product requirement
+
+Animation is a required part of RustWallpaper, not an optional add-on. The editor and playback engine will be developed together so that an animation created in the editor is the same animation played on the desktop.
+
+The planned animation workspace includes:
+
+- A timeline with duration, frame rate, playhead, preview playback, and loop control.
+- Independent keyframe tracks for each image layer.
+- Keyframes for position (X/Y), scale, opacity, and visibility; rotation can be added once the transform renderer supports it.
+- Linear, hold/step, and eased interpolation.
+- Add, move, edit, and delete keyframes, with copy/paste and undo/redo added as the editor matures.
+- Save animation data alongside the layer manifest and preview the same timing in the desktop player.
+
+The runtime will use a time-based animation clock and GPU-side per-layer transforms, rather than re-decoding full-size source images on every frame. This keeps the large-image memory improvements and avoids expensive full-scene CPU recomposition for every animation frame.
+
+## Build and validate
 
 Use Windows 10/11 x64 with the Rust MSVC toolchain and Visual Studio C++ build tools:
 
 ```powershell
-cargo fmt --check
+cargo fmt --all -- --check
 cargo check
 cargo test
 cargo build --release
-```
-
-## Run wallpaper playback
-
-```powershell
-cargo run --release
 ```
 
 ## Layer manifest
@@ -64,11 +79,11 @@ The final `scale` column is optional for older manifests. Coordinates use the 19
 
 1. Project bootstrap and baseline build — complete
 2. Direct3D 11 renderer organization — complete
-3. Windows desktop attachment — implemented and locally validated
-4. Adaptive high-resolution multi-layer composition — implementation present; continue visual multi-layer validation
-5. Visual image-layer editor — first implementation pass
-6. Keyframe animation
-7. Video playback and mixed animation
-8. System tray, performance tuning, and packaging
+3. Windows desktop attachment — locally validated
+4. Adaptive high-resolution multi-layer composition — locally validated for the user's large-image workflow
+5. Visual image-layer editor — core static editing validated
+6. Windows system tray and playback/editor lifecycle — in progress
+7. Keyframe animation editor and real-time desktop playback — required next milestone
+8. Video playback, mixed media, performance tuning, and packaging
 
-Keep each milestone independently buildable and testable.
+Each milestone must remain independently buildable and testable.
