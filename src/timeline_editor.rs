@@ -26,6 +26,7 @@ pub struct TimelineEditor {
     playhead: u64,
     playing: bool,
     last_tick: Instant,
+    preview_drag: Option<(usize, egui::Vec2)>,
     status: String,
 }
 
@@ -96,7 +97,7 @@ impl TimelineEditor {
         if !image_errors.is_empty() { status.push_str(&format!(" 图片读取问题：{}", image_errors.join("；"))); }
         else if layers.is_empty() { status.push_str("请检查 config/layers.txt 是否配置了图层。"); }
         Self { root, layers, doc, proposal: None, pasted: String::new(), layer: 0,
-            frame: None, playhead: 0, playing: false, last_tick: Instant::now(), status }
+            frame: None, playhead: 0, playing: false, last_tick: Instant::now(), preview_drag: None, status }
     }
 
     fn selected_id(&self) -> Option<String> { self.layers.get(self.layer).map(|l| l.id.clone()) }
@@ -194,7 +195,58 @@ impl TimelineEditor {
     }
 
 
-    fn draw_preview(&self, ui: &mut egui::Ui) {
+    fn set_preview_transform(
+        &mut self,
+        layer_index: usize,
+        x: f32,
+        y: f32,
+        scale: f32,
+        current: LayerState,
+    ) {
+        let Some(layer) = self.layers.get(layer_index) else { return };
+        let layer_id = layer.id.clone();
+        let time = self.playhead.min(self.doc.duration_ms);
+        let values = KeyframeValues {
+            x: Some(x),
+            y: Some(y),
+            scale: Some(scale.clamp(0.02, 8.0)),
+            opacity: Some(current.opacity),
+            rotation_deg: Some(current.rotation_deg),
+            visible: Some(current.visible),
+        };
+
+        let track_index = match self.doc.tracks.iter().position(|track| track.layer_id == layer_id) {
+            Some(index) => index,
+            None => {
+                self.doc.tracks.push(LayerTrack { layer_id, keyframes: Vec::new() });
+                self.doc.tracks.len() - 1
+            }
+        };
+        let track = &mut self.doc.tracks[track_index];
+        let key_index = if let Some(index) = track.keyframes.iter().position(|key| key.time_ms == time) {
+            track.keyframes[index].values.x = values.x;
+            track.keyframes[index].values.y = values.y;
+            track.keyframes[index].values.scale = values.scale;
+            track.keyframes[index].values.opacity = values.opacity;
+            track.keyframes[index].values.rotation_deg = values.rotation_deg;
+            track.keyframes[index].values.visible = values.visible;
+            index
+        } else {
+            let key = Keyframe {
+                time_ms: time,
+                interpolation: Interpolation::EaseInOut,
+                values,
+            };
+            let index = track.keyframes.partition_point(|key| key.time_ms < time);
+            track.keyframes.insert(index, key);
+            index
+        };
+        self.layer = layer_index;
+        self.frame = Some(key_index);
+        self.status = format!("已更新图层位置/缩放，并写入 {time} ms 关键帧。");
+    }
+
+    fn draw_preview(&mut self, ui: &mut egui::Ui) {
         let preview_doc = self.proposal.as_ref().unwrap_or(&self.doc);
         let width = ui.available_width().max(240.0).min(900.0);
         let height = width * 9.0 / 16.0;
@@ -208,7 +260,11 @@ impl TimelineEditor {
         let scale_x = canvas.width() / 1920.0;
         let scale_y = canvas.height() / 1080.0;
         let time = self.playhead.min(preview_doc.duration_ms);
-        for (index, layer) in self.layers.iter().enumerate() {
+
+        // Register hit targets in layer order so the visually uppermost layer
+        // receives the mouse first. The background can also be repositioned.
+        for index in 0..self.layers.len() {
+            let layer = &self.layers[index];
             let Some(texture) = layer.texture.as_ref() else { continue };
             let state = preview_doc.evaluate_layer(&layer.id, time, layer.base);
             if !state.visible || state.opacity <= 0.0 { continue; }
@@ -237,8 +293,80 @@ impl TimelineEditor {
                         (state.y + source_height * 0.5) * scale_y),
                     egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)))
             };
+            let rect = egui::Rect::from_center_size(center, size);
+            let response = ui.interact(
+                rect,
+                ui.make_persistent_id(("timeline-preview-layer", index)),
+                egui::Sense::click_and_drag(),
+            );
+
+            if response.clicked() {
+                self.layer = index;
+                self.frame = None;
+            }
+
+            if response.drag_started() {
+                self.preview_drag = response.interact_pointer_pos()
+                    .map(|pointer| (index, pointer - rect.min));
+                self.layer = index;
+            }
+            if response.dragged() {
+                if let (Some((dragged_index, offset)), Some(pointer)) =
+                    (self.preview_drag, response.interact_pointer_pos())
+                {
+                    if dragged_index == index {
+                        let new_min = pointer - offset;
+                        let new_center = new_min + rect.size() * 0.5;
+                        let (new_x, new_y) = if index == 0 {
+                            (
+                                (new_center.x - canvas.center().x) / scale_x,
+                                (new_center.y - canvas.center().y) / scale_y,
+                            )
+                        } else {
+                            (
+                                (new_center.x - canvas.min.x) / scale_x - layer.source_size[0] as f32 * 0.5,
+                                (new_center.y - canvas.min.y) / scale_y - layer.source_size[1] as f32 * 0.5,
+                            )
+                        };
+                        self.set_preview_transform(index, new_x, new_y, state.scale, state);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            if response.drag_stopped() {
+                self.preview_drag = None;
+            }
+
+            // Mouse wheel scales the hovered image layer, not the preview canvas.
+            // This writes a keyframe at the playhead and leaves the source image untouched.
+            if response.hovered() {
+                let scroll_y = ui.input(|input| input.raw_scroll_delta.y);
+                if scroll_y.abs() > 0.0 {
+                    let factor = (scroll_y / 120.0 * 0.12).exp();
+                    let new_scale = (state.scale * factor).clamp(0.02, 8.0);
+                    if (new_scale - state.scale).abs() > f32::EPSILON {
+                        self.set_preview_transform(index, state.x, state.y, new_scale, state);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+
             draw_rotated_texture(&painter, texture, center, size,
                 state.rotation_deg.to_radians(), state.opacity, uv);
+
+            if self.layer == index {
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 190, 255)),
+                    egui::StrokeKind::Inside,
+                );
+                let handle = egui::Rect::from_center_size(
+                    rect.right_bottom(),
+                    egui::vec2(12.0, 12.0),
+                );
+                painter.rect_filled(handle, 2.0, egui::Color32::from_rgb(80, 190, 255));
+            }
         }
 
         if self.layers.iter().all(|layer| layer.texture.is_none()) {
@@ -252,6 +380,7 @@ impl TimelineEditor {
             format!("当前动画预览 · {} ms", time)
         };
         ui.label(label);
+        ui.small("操作：鼠标左键拖动图片调整位置；将鼠标放在图片上滚动滚轮调整图层大小。调整会写入当前播放头的关键帧。");
     }
 
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
