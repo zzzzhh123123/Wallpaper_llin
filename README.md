@@ -13,7 +13,7 @@ RustWallpaper is a single integrated application. Normal startup plays the wallp
 
 ## Current implementation
 
-The wallpaper renderer loads ordered image layers from `config/layers.txt`, performs Lanczos3 scaling and alpha composition, uploads the result to a Direct3D 11 texture, and attaches the renderer behind desktop icons using the Explorer WorkerW host. Output textures adapt from 4K to an 8K ceiling.
+The wallpaper renderer loads ordered image layers from `config/layers.txt`, uses Windows Imaging Component (WIC) to decode each layer directly at a bounded output size, performs alpha composition, uploads the result to a Direct3D 11 texture, and attaches the renderer behind desktop icons using the Explorer WorkerW host. Output textures adapt from 4K to an 8K ceiling.
 
 The first visible layer fills the scene. Later layers use a 1920 x 1080 reference canvas. Layer manifests support both the legacy five-column format and the six-column format with a scale multiplier.
 
@@ -31,7 +31,7 @@ cargo run --release -- --editor
 - Save edits back to `config/layers.txt`.
 - Apply saves the project and starts the normal wallpaper process.
 
-The editor uses reduced preview textures; original image files remain unchanged and are used by the wallpaper renderer. The current editor milestone is a functional first pass. Undo/redo, system-tray launch, live updates to an already-running wallpaper process, and animation controls are future work.
+The editor uses WIC to scale images during decoding and copies only bounded RGBA preview pixels into memory. Original image files remain unchanged. Wallpaper composition also decodes layers at their target output sizes instead of first allocating full-resolution RGBA copies. The current editor milestone is a functional first pass. Undo/redo, system-tray launch, live updates to an already-running wallpaper process, and animation controls are future work.
 
 ## Build
 
