@@ -20,8 +20,39 @@ pub struct TimelineEditor {
     status: String,
 }
 
+fn configure_chinese_font(ctx: &egui::Context) -> bool {
+    // Reuse fonts installed by Windows; do not bundle or download font files.
+    let windows_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let fonts_dir = windows_dir.join("Fonts");
+    let candidates = [
+        fonts_dir.join("simhei.ttf"),
+        fonts_dir.join("msyh.ttf"),
+        fonts_dir.join("Deng.ttf"),
+        fonts_dir.join("simsun.ttf"),
+    ];
+
+    for path in candidates {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "windows_chinese".to_owned(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        fonts.families.entry(egui::FontFamily::Proportional)
+            .or_default().insert(0, "windows_chinese".to_owned());
+        fonts.families.entry(egui::FontFamily::Monospace)
+            .or_default().insert(0, "windows_chinese".to_owned());
+        ctx.set_fonts(fonts);
+        return true;
+    }
+    false
+}
+
 impl TimelineEditor {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let has_chinese_font = configure_chinese_font(&cc.egui_ctx);
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let layers = read_layers(&root.join("config").join("layers.txt"));
         let path = root.join("config").join("animation.json");
@@ -33,7 +64,7 @@ impl TimelineEditor {
         cc.egui_ctx.set_style(style);
         Self { root, layers, doc, proposal: None, pasted: String::new(), layer: 0,
             frame: None, playhead: 0, playing: false, last_tick: Instant::now(),
-            status: "时间轴已就绪。选择图层，在播放头位置添加关键帧。".into() }
+            status: if has_chinese_font { "中文字体已加载。时间轴已就绪。".into() } else { "未找到 Windows 中文字体，界面可能显示方框。".into() } }
     }
 
     fn selected_id(&self) -> Option<String> { self.layers.get(self.layer).map(|l| l.id.clone()) }
