@@ -308,6 +308,9 @@ pub fn evaluate_track(
     result.rotation_deg =
         sample_float(&track.keyframes, time_ms, base.rotation_deg, |v| v.rotation_deg);
 
+    // Visibility is discrete: use the latest visibility keyframe at or
+    // before the requested time. Before the first visibility keyframe,
+    // preserve the layer's base visibility.
     let visibility = track
         .keyframes
         .iter()
@@ -318,13 +321,7 @@ pub fn evaluate_track(
                 .map(|visible| (keyframe.time_ms, visible))
         })
         .take_while(|(keyframe_time, _)| *keyframe_time <= time_ms)
-        .last()
-        .or_else(|| {
-            track
-                .keyframes
-                .iter()
-                .find_map(|keyframe| keyframe.values.visible.map(|visible| (keyframe.time_ms, visible)))
-        });
+        .last();
     result.visible = visibility.map_or(base.visible, |(_, visible)| visible);
     result
 }
