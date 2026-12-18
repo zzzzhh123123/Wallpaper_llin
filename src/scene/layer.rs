@@ -4,14 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use image::{imageops, DynamicImage, ImageError, ImageReader, ImageResult, Rgba, RgbaImage};
+use image::{imageops, ImageError, ImageResult, Rgba, RgbaImage};
 
 /// Reference design canvas used by layer coordinates in the manifest.
 const DESIGN_WIDTH: u32 = 1920;
 const DESIGN_HEIGHT: u32 = 1080;
 const MAX_RENDER_WIDTH: u32 = 7680;
 const MAX_RENDER_HEIGHT: u32 = 4320;
-const MAX_SOURCE_PIXELS: u64 = 450_000_000;
+const MAX_LAYER_PIXELS: u64 = 40_000_000;
+const MAX_LAYER_DIMENSION: u32 = 16_384;
 
 /// One image layer in a wallpaper scene. Coordinates use a 1920 x 1080 canvas.
 #[derive(Debug, Clone)]
@@ -158,71 +159,112 @@ impl ImageScene {
         Ok(scene)
     }
 
-    fn decode_layer(path: &Path) -> ImageResult<DynamicImage> {
-        let (width, height) = image::image_dimensions(path)?;
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels > MAX_SOURCE_PIXELS {
-            return Err(ImageError::IoError(IoError::new(
-                ErrorKind::InvalidData,
-                format!(
-                    "图片像素数量过大：{} x {}（{} 百万像素），上限为 {} 百万像素",
-                    width, height, pixels / 1_000_000, MAX_SOURCE_PIXELS / 1_000_000
-                ),
-            )));
-        }
+    fn decode_scaled_layer(
+        path: &Path,
+        width: u32,
+        height: u32,
+    ) -> ImageResult<RgbaImage> {
+        let (_, _, pixels) = crate::editor::image_preview::load_scaled_rgba(path, width, height)
+            .map_err(|message| {
+                ImageError::IoError(IoError::new(ErrorKind::InvalidData, message))
+            })?;
 
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(32_768);
-        limits.max_image_height = Some(32_768);
-        limits.max_alloc = Some(2_500_000_000);
-        let mut reader = ImageReader::open(path)?;
-        reader.limits(limits);
-        reader.decode()
+        RgbaImage::from_raw(width, height, pixels).ok_or_else(|| {
+            ImageError::IoError(IoError::new(
+                ErrorKind::InvalidData,
+                "缩放后的图片缓冲区尺寸不匹配。",
+            ))
+        })
+    }
+
+    fn cover_dimensions(
+        source_width: u32,
+        source_height: u32,
+        target_width: u32,
+        target_height: u32,
+    ) -> (u32, u32) {
+        let scale = (target_width as f64 / source_width.max(1) as f64)
+            .max(target_height as f64 / source_height.max(1) as f64);
+        (
+            (source_width as f64 * scale).ceil().max(target_width as f64) as u32,
+            (source_height as f64 * scale).ceil().max(target_height as f64) as u32,
+        )
     }
 
     pub fn compose(&self) -> ImageResult<RgbaImage> {
         let mut canvas = RgbaImage::from_pixel(self.width, self.height, Rgba([0, 0, 0, 255]));
         let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
             .min(self.height as f64 / DESIGN_HEIGHT as f64);
+
         for (index, layer) in self.layers.iter().enumerate() {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
 
-            let decoded = Self::decode_layer(&layer.source)?;
-            // Only manifest entry zero is the background. Hiding it must not
-            // promote the next visible layer and stretch it across the screen.
+            let (source_width, source_height) = image::image_dimensions(&layer.source)?;
+            if source_width == 0 || source_height == 0 {
+                return Err(ImageError::IoError(IoError::new(
+                    ErrorKind::InvalidData,
+                    format!("图片尺寸无效：{}", layer.source.display()),
+                )));
+            }
+
+            // Only manifest entry zero is the background. Decode it at the
+            // required cover size, then crop the center to the output canvas.
+            // This avoids materializing the full-resolution source image.
             let mut image = if index == 0 {
-                decoded.resize_to_fill(
+                let (decode_width, decode_height) = Self::cover_dimensions(
+                    source_width,
+                    source_height,
                     self.width,
                     self.height,
-                    imageops::FilterType::Lanczos3,
-                ).to_rgba8()
-            } else {
-                let target_width = (decoded.width() as f64 * design_scale * f64::from(layer.scale))
-                    .round().max(1.0) as u32;
-                let target_height = (decoded.height() as f64 * design_scale * f64::from(layer.scale))
-                    .round().max(1.0) as u32;
+                );
+                let pixels = u64::from(decode_width) * u64::from(decode_height);
+                if pixels > MAX_LAYER_PIXELS
+                    || decode_width > MAX_LAYER_DIMENSION
+                    || decode_height > MAX_LAYER_DIMENSION
+                {
+                    return Err(ImageError::IoError(IoError::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "背景图按当前画布比例缩放后仍过大：{} × {}。请先裁剪极端长宽比图片。",
+                            decode_width, decode_height
+                        ),
+                    )));
+                }
 
-                // Permit intentional cropping when a layer is enlarged, while
-                // bounding each temporary layer to a practical memory budget.
-                const MAX_LAYER_PIXELS: f64 = 40_000_000.0;
-                const MAX_LAYER_DIMENSION: f64 = 16_384.0;
-                let pixel_count = target_width as f64 * target_height as f64;
-                let memory_scale = (MAX_LAYER_PIXELS / pixel_count).sqrt().min(1.0);
-                let dimension_scale = (MAX_LAYER_DIMENSION / target_width as f64)
-                    .min(MAX_LAYER_DIMENSION / target_height as f64)
+                let decoded =
+                    Self::decode_scaled_layer(&layer.source, decode_width, decode_height)?;
+                let crop_x = (decoded.width() - self.width) / 2;
+                let crop_y = (decoded.height() - self.height) / 2;
+                imageops::crop_imm(&decoded, crop_x, crop_y, self.width, self.height).to_image()
+            } else {
+                let desired_width =
+                    (source_width as f64 * design_scale * f64::from(layer.scale))
+                        .round()
+                        .max(1.0);
+                let desired_height =
+                    (source_height as f64 * design_scale * f64::from(layer.scale))
+                        .round()
+                        .max(1.0);
+
+                // Bound decoded output memory before asking WIC to scale.
+                let pixel_count = desired_width * desired_height;
+                let memory_scale = (MAX_LAYER_PIXELS as f64 / pixel_count).sqrt().min(1.0);
+                let dimension_scale = (MAX_LAYER_DIMENSION as f64 / desired_width)
+                    .min(MAX_LAYER_DIMENSION as f64 / desired_height)
                     .min(1.0);
                 let resize_scale = memory_scale.min(dimension_scale);
-                let target_width = (target_width as f64 * resize_scale).round().max(1.0) as u32;
-                let target_height = (target_height as f64 * resize_scale).round().max(1.0) as u32;
+                let target_width = (desired_width * resize_scale).round().max(1.0) as u32;
+                let target_height = (desired_height * resize_scale).round().max(1.0) as u32;
 
-                decoded.resize(target_width, target_height, imageops::FilterType::Lanczos3).to_rgba8()
+                Self::decode_scaled_layer(&layer.source, target_width, target_height)?
             };
 
             if layer.opacity < 255 {
                 for pixel in image.pixels_mut() {
-                    pixel.0[3] = ((u16::from(pixel.0[3]) * u16::from(layer.opacity)) / 255) as u8;
+                    pixel.0[3] =
+                        ((u16::from(pixel.0[3]) * u16::from(layer.opacity)) / 255) as u8;
                 }
             }
 
@@ -230,6 +272,7 @@ impl ImageScene {
             let y = (layer.y as f64 * design_scale).round() as i64;
             imageops::overlay(&mut canvas, &image, x, y);
         }
+
         Ok(canvas)
     }
 }
