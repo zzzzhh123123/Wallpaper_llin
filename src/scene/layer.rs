@@ -303,6 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn cover_dimensions_preserve_aspect_ratio_and_cover_canvas() {
+        assert_eq!(
+            ImageScene::cover_dimensions(1600, 1200, 1920, 1080),
+            (1920, 1440)
+        );
+        assert_eq!(
+            ImageScene::cover_dimensions(2560, 1440, 3840, 2160),
+            (3840, 2160)
+        );
+    }
+
+    #[test]
     fn recommended_size_uses_4k_minimum_and_8k_ceiling() {
         assert_eq!(ImageScene::recommended_render_size(1920, 1080), (3840, 2160));
         assert_eq!(ImageScene::recommended_render_size(3840, 2160), (3840, 2160));
