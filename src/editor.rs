@@ -275,7 +275,7 @@ impl WallpaperEditor {
         // The player process owns the tray icon and the desktop renderer.
         // Ask that process to exit cleanly before starting its replacement;
         // this avoids stacking multiple wallpaper windows and tray icons.
-        let class_name: Vec<u16> = "WallpaperLLinWindow\\0".encode_utf16().collect();
+        let class_name: Vec<u16> = "WallpaperLLinWindow\0".encode_utf16().collect();
         let player = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()) };
         if !player.0.is_null() {
             let _ = unsafe {
