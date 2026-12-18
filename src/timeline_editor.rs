@@ -1,0 +1,293 @@
+use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
+use eframe::egui;
+use rfd::FileDialog;
+use crate::animation::{AnimationDocument, Interpolation, Keyframe, KeyframeValues, LayerState, LayerTrack, LoopMode};
+
+#[derive(Clone)]
+struct LayerInfo { id: String, name: String, base: LayerState }
+
+pub struct TimelineEditor {
+    root: PathBuf,
+    layers: Vec<LayerInfo>,
+    doc: AnimationDocument,
+    proposal: Option<AnimationDocument>,
+    pasted: String,
+    layer: usize,
+    frame: Option<usize>,
+    playhead: u64,
+    playing: bool,
+    last_tick: Instant,
+    status: String,
+}
+
+impl TimelineEditor {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let layers = read_layers(&root.join("config").join("layers.txt"));
+        let path = root.join("config").join("animation.json");
+        let doc = fs::read_to_string(path).ok()
+            .and_then(|s| AnimationDocument::from_json(&s).ok())
+            .unwrap_or_default();
+        let mut style = (*cc.egui_ctx.style()).clone();
+        style.visuals = egui::Visuals::dark();
+        cc.egui_ctx.set_style(style);
+        Self { root, layers, doc, proposal: None, pasted: String::new(), layer: 0,
+            frame: None, playhead: 0, playing: false, last_tick: Instant::now(),
+            status: "时间轴已就绪。选择图层，在播放头位置添加关键帧。".into() }
+    }
+
+    fn selected_id(&self) -> Option<String> { self.layers.get(self.layer).map(|l| l.id.clone()) }
+
+    fn track_index(&self) -> Option<usize> {
+        let id = self.selected_id()?;
+        self.doc.tracks.iter().position(|t| t.layer_id == id)
+    }
+
+    fn add_keyframe(&mut self) {
+        let Some(layer) = self.layers.get(self.layer).cloned() else {
+            self.status = "当前没有可编辑图层。".into(); return;
+        };
+        let time = self.playhead.min(self.doc.duration_ms);
+        let ti = match self.doc.tracks.iter().position(|t| t.layer_id == layer.id) {
+            Some(i) => i,
+            None => { self.doc.tracks.push(LayerTrack { layer_id: layer.id.clone(), keyframes: vec![] }); self.doc.tracks.len()-1 }
+        };
+        let values = KeyframeValues {
+            x: Some(layer.base.x), y: Some(layer.base.y), scale: Some(layer.base.scale),
+            opacity: Some(layer.base.opacity), rotation_deg: Some(0.0), visible: Some(layer.base.visible)
+        };
+        let track = &mut self.doc.tracks[ti];
+        if let Some(i) = track.keyframes.iter().position(|k| k.time_ms == time) {
+            track.keyframes[i].values = values; self.frame = Some(i);
+        } else {
+            let k = Keyframe { time_ms: time, interpolation: Interpolation::EaseInOut, values };
+            let i = track.keyframes.partition_point(|k| k.time_ms < time);
+            track.keyframes.insert(i, k); self.frame = Some(i);
+        }
+        self.status = format!("已在 {time} ms 添加或更新关键帧。");
+    }
+
+    fn delete_keyframe(&mut self) {
+        if let (Some(t), Some(k)) = (self.track_index(), self.frame) {
+            if k < self.doc.tracks[t].keyframes.len() {
+                self.doc.tracks[t].keyframes.remove(k);
+                self.frame = None;
+                self.status = "已删除关键帧。".into();
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        match self.doc.to_json() {
+            Ok(json) => {
+                let path = self.root.join("config").join("animation.json");
+                let result = fs::create_dir_all(path.parent().unwrap())
+                    .and_then(|_| fs::write(&path, json));
+                self.status = match result { Ok(()) => format!("已保存：{}", path.display()), Err(e) => format!("保存失败：{e}") };
+            }
+            Err(e) => self.status = format!("动画校验失败，未保存：{e}"),
+        }
+    }
+
+    fn accept_text(&mut self, text: &str) {
+        let clean = text.trim().trim_start_matches("```json")
+            .trim_start_matches("```").trim_end_matches("```").trim();
+        match AnimationDocument::from_json(clean) {
+            Ok(candidate) => {
+                if let Some(bad) = candidate.tracks.iter().find(|t| !self.layers.iter().any(|l| l.id == t.layer_id)) {
+                    self.status = format!("未知图层 ID：{}。原动画未改变。", bad.layer_id);
+                    self.proposal = None;
+                } else {
+                    self.proposal = Some(candidate);
+                    self.status = "方案通过校验，请检查后接受或拒绝。".into();
+                }
+            }
+            Err(e) => { self.proposal = None; self.status = format!("JSON 校验失败，原动画未改变：{e}"); }
+        }
+    }
+
+    fn import_file(&mut self) {
+        if let Some(path) = FileDialog::new().add_filter("动画 JSON", &["json"]).pick_file() {
+            match fs::read_to_string(path) {
+                Ok(s) => self.accept_text(&s),
+                Err(e) => self.status = format!("读取失败：{e}"),
+            }
+        }
+    }
+
+    fn copy_ai_task(&mut self, ctx: &egui::Context) {
+        let layer_json = self.layers.iter().map(|l| {
+            format!("{{\"id\":{},\"name\":{},\"base\":{{\"x\":{},\"y\":{},\"scale\":{},\"opacity\":{},\"visible\":{}}}}}",
+                serde_json::to_string(&l.id).unwrap_or_default(),
+                serde_json::to_string(&l.name).unwrap_or_default(),
+                l.base.x, l.base.y, l.base.scale, l.base.opacity, l.base.visible)
+        }).collect::<Vec<_>>().join(",\n");
+        let task = format!(
+            "请为 RustWallpaper 制作可编辑的 2D 动态壁纸关键帧 JSON。不要调用 API，不要写代码。\n画布 1920x1080；时长 {} ms；FPS {}；循环模式 {:?}。\n图层清单：\n[{}]\n当前动画：\n{}\n只使用清单中的图层 ID 和 x、y、scale、opacity、rotation_deg、visible 属性。scale 必须在 0.02..=8，opacity 在 0..=1，关键帧时间递增且不超过时长。动作克制自然，循环时首尾姿态一致。单张合并人物图只能整体移动、缩放、旋转、淡入淡出，不能独立眨眼或摆动头发。返回 version=1 的完整 JSON。",
+            self.doc.duration_ms, self.doc.fps, self.doc.loop_mode, layer_json,
+            self.doc.to_json().unwrap_or_else(|_| "{}".into()));
+        ctx.copy_text(task);
+        self.status = "任务已复制。请自行打开任意 AI，将内容粘贴给它；本软件不会连接 AI。".into();
+    }
+
+    fn timeline_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("时间轴");
+        ui.horizontal(|ui| {
+            ui.label("播放头");
+            ui.add(egui::Slider::new(&mut self.playhead, 0..=self.doc.duration_ms).suffix(" ms"));
+            if ui.button("添加关键帧").clicked() { self.add_keyframe(); }
+            if ui.button("删除关键帧").clicked() { self.delete_keyframe(); }
+        });
+        let duration = self.doc.duration_ms.max(1);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, egui::Color32::GRAY));
+        for i in 0..=10 {
+            let x = rect.left() + rect.width() * i as f32 / 10.0;
+            p.text(egui::pos2(x, rect.top()), egui::Align2::CENTER_TOP,
+                format!("{}s", duration * i / 10 / 1000), egui::FontId::proportional(11.0), egui::Color32::LIGHT_GRAY);
+        }
+        let x = rect.left() + rect.width() * self.playhead as f32 / duration as f32;
+        p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(2.0, egui::Color32::YELLOW));
+        for (li, layer) in self.layers.iter().enumerate() {
+            ui.label(format!("{}  [{}]", layer.name, layer.id));
+            let track = self.doc.tracks.iter().find(|t| t.layer_id == layer.id);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(track) = track {
+                    for (ki, key) in track.keyframes.iter().enumerate() {
+                        let selected = li == self.layer && self.frame == Some(ki);
+                        if ui.selectable_label(selected, format!("◆ {} ms", key.time_ms)).clicked() {
+                            self.layer = li; self.frame = Some(ki); self.playhead = key.time_ms;
+                        }
+                    }
+                } else { ui.weak("尚无关键帧"); }
+            });
+            ui.separator();
+        }
+    }
+}
+
+impl eframe::App for TimelineEditor {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.playing {
+            let now = Instant::now();
+            let elapsed = now.duration_since(self.last_tick).as_millis() as u64;
+            self.last_tick = now;
+            self.playhead = self.doc.timeline_time(self.playhead.saturating_add(elapsed));
+            if self.doc.loop_mode == LoopMode::Once && self.playhead >= self.doc.duration_ms { self.playing = false; }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        egui::TopBottomPanel::top("timeline-toolbar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("RustWallpaper · 时间轴");
+                if ui.button(if self.playing { "暂停" } else { "播放" }).clicked() { self.playing = !self.playing; self.last_tick = Instant::now(); }
+                if ui.button("停止").clicked() { self.playing = false; self.playhead = 0; }
+                if ui.button("保存动画").clicked() { self.save(); }
+                if ui.button("导入 JSON").clicked() { self.import_file(); }
+                if ui.button("复制完整 AI 任务").clicked() { self.copy_ai_task(ctx); }
+            });
+            ui.horizontal(|ui| {
+                ui.label("时长 ms"); ui.add(egui::DragValue::new(&mut self.doc.duration_ms).range(100..=86_400_000).speed(100));
+                ui.label("FPS"); ui.add(egui::DragValue::new(&mut self.doc.fps).range(1..=120));
+                ui.label("循环");
+                egui::ComboBox::from_id_salt("loop-mode").selected_text(format!("{:?}", self.doc.loop_mode)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Loop, "循环");
+                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Once, "播放一次");
+                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::PingPong, "往返");
+                });
+            });
+        });
+        egui::SidePanel::left("timeline-layer-list").show(ctx, |ui| {
+            ui.heading("图层");
+            for (i, layer) in self.layers.iter().enumerate() {
+                if ui.selectable_label(self.layer == i, &layer.name).clicked() { self.layer = i; self.frame = None; }
+            }
+            ui.separator();
+            ui.small("图层 ID 由相对路径生成；重命名或移动图片会改变 ID。");
+        });
+        egui::SidePanel::right("timeline-key-properties").default_width(230.0).show(ctx, |ui| {
+            ui.heading("关键帧属性");
+            if let (Some(ti), Some(ki)) = (self.track_index(), self.frame) {
+                if let Some(frame) = self.doc.tracks.get_mut(ti).and_then(|t| t.keyframes.get_mut(ki)) {
+                    ui.add(egui::DragValue::new(&mut frame.time_ms).speed(10).prefix("时间 ms "));
+                    frame.time_ms = frame.time_ms.min(self.doc.duration_ms);
+                    egui::ComboBox::from_id_salt("interpolation").selected_text(format!("{:?}", frame.interpolation)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut frame.interpolation, Interpolation::Step, "阶梯");
+                        ui.selectable_value(&mut frame.interpolation, Interpolation::Linear, "线性");
+                        ui.selectable_value(&mut frame.interpolation, Interpolation::EaseInOut, "缓入缓出");
+                    });
+                    let v = &mut frame.values;
+                    ui.add(egui::DragValue::new(v.x.get_or_insert(0.0)).prefix("X "));
+                    ui.add(egui::DragValue::new(v.y.get_or_insert(0.0)).prefix("Y "));
+                    ui.add(egui::DragValue::new(v.scale.get_or_insert(1.0)).speed(0.01).prefix("缩放 "));
+                    ui.add(egui::Slider::new(v.opacity.get_or_insert(1.0), 0.0..=1.0).text("透明度"));
+                    ui.add(egui::DragValue::new(v.rotation_deg.get_or_insert(0.0)).prefix("旋转° "));
+                    if let Some(visible) = v.visible.as_mut() { ui.checkbox(visible, "显示图层"); }
+                    else if ui.button("添加显示状态").clicked() { v.visible = Some(true); }
+                }
+            } else { ui.label("在时间轴上选择一个关键帧。"); }
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.timeline_ui(ui);
+            ui.separator();
+            ui.heading("外部 AI 协作（不调用 API）");
+            ui.label("复制任务后自行使用 AI。把 AI 返回的 JSON 粘贴到下方，校验通过后再接受。");
+            ui.horizontal(|ui| {
+                if ui.button("校验并预览").clicked() { let s = self.pasted.clone(); self.accept_text(&s); }
+                if ui.button("导入文件").clicked() { self.import_file(); }
+            });
+            ui.add(egui::TextEdit::multiline(&mut self.pasted).desired_rows(5).hint_text("在此粘贴 AI 返回的 JSON"));
+            if let Some(candidate) = &self.proposal {
+                ui.group(|ui| {
+                    ui.label(format!("待审方案：{} 条轨道，{} 个关键帧",
+                        candidate.tracks.len(), candidate.tracks.iter().map(|t| t.keyframes.len()).sum::<usize>()));
+                    ui.horizontal(|ui| {
+                        if ui.button("接受方案").clicked() {
+                            self.doc = self.proposal.take().unwrap();
+                            self.playhead = 0; self.frame = None;
+                            self.status = "已接受方案；请检查后保存。".into();
+                        }
+                        if ui.button("拒绝方案").clicked() { self.proposal = None; self.status = "已拒绝，原动画保持不变。".into(); }
+                    });
+                });
+            }
+        });
+        egui::TopBottomPanel::bottom("timeline-status").show(ctx, |ui| { ui.label(&self.status); });
+    }
+}
+
+fn read_layers(path: &Path) -> Vec<LayerInfo> {
+    let Ok(text) = fs::read_to_string(path) else { return vec![] };
+    text.lines().filter_map(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { return None; }
+        let f = line.split('|').map(str::trim).collect::<Vec<_>>();
+        if f.len() < 5 { return None; }
+        let key = f[0].replace(char::from(92), "/").to_lowercase();
+        let id = format!("layer_{:016x}", stable_hash(key.as_bytes()));
+        let name = Path::new(f[0]).file_name().and_then(|s| s.to_str()).unwrap_or("图片图层").to_string();
+        let base = LayerState {
+            x: f[1].parse().unwrap_or(0.0), y: f[2].parse().unwrap_or(0.0),
+            opacity: f[3].parse::<u8>().unwrap_or(255) as f32 / 255.0,
+            visible: matches!(f[4].to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+            scale: f.get(5).and_then(|s| s.parse().ok()).unwrap_or(1.0), rotation_deg: 0.0,
+        };
+        Some(LayerInfo { id, name, base })
+    }).collect()
+}
+
+fn stable_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in bytes { hash ^= u64::from(*byte); hash = hash.wrapping_mul(0x100000001b3); }
+    hash
+}
+
+pub fn run() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([960.0, 640.0]),
+        ..Default::default()
+    };
+    eframe::run_native("RustWallpaper - 时间轴与 AI 协作", options,
+        Box::new(|cc| Ok(Box::new(TimelineEditor::new(cc)))))
+}
