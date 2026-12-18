@@ -1,8 +1,14 @@
-use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
+use crate::animation::{
+    AnimationDocument, Interpolation, Keyframe, KeyframeValues, LayerState, LayerTrack, LoopMode,
+};
+use crate::image_decode::load_preview_rgba;
 use eframe::egui;
 use rfd::FileDialog;
-use crate::animation::{AnimationDocument, Interpolation, Keyframe, KeyframeValues, LayerState, LayerTrack, LoopMode};
-use crate::image_decode::load_preview_rgba;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 struct LayerInfo {
@@ -26,6 +32,8 @@ pub struct TimelineEditor {
     playhead: u64,
     playing: bool,
     last_tick: Instant,
+    drag_start: Option<(usize, egui::Pos2, LayerState)>,
+    resize_start: Option<(usize, egui::Pos2, f32)>,
     status: String,
 }
 
@@ -49,10 +57,16 @@ fn configure_chinese_font(ctx: &egui::Context) -> bool {
             "windows_chinese".to_owned(),
             egui::FontData::from_owned(bytes).into(),
         );
-        fonts.families.entry(egui::FontFamily::Proportional)
-            .or_default().insert(0, "windows_chinese".to_owned());
-        fonts.families.entry(egui::FontFamily::Monospace)
-            .or_default().insert(0, "windows_chinese".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "windows_chinese".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "windows_chinese".to_owned());
         ctx.set_fonts(fonts);
         return true;
     }
@@ -70,9 +84,14 @@ impl TimelineEditor {
             match load_preview_rgba(&layer.path, 1600, 900) {
                 Ok((width, height, pixels)) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [width as usize, height as usize], &pixels);
+                        [width as usize, height as usize],
+                        &pixels,
+                    );
                     layer.texture = Some(cc.egui_ctx.load_texture(
-                        layer.name.clone(), image, egui::TextureOptions::LINEAR));
+                        layer.name.clone(),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
                     loaded += 1;
                 }
                 Err(error) => {
@@ -82,24 +101,49 @@ impl TimelineEditor {
             }
         }
         let path = root.join("config").join("animation.json");
-        let doc = fs::read_to_string(path).ok()
+        let doc = fs::read_to_string(path)
+            .ok()
             .and_then(|s| AnimationDocument::from_json(&s).ok())
             .unwrap_or_default();
         let mut style = (*cc.egui_ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
         cc.egui_ctx.set_style(style);
         let mut status = if has_chinese_font {
-            format!("中文字体已加载。已载入 {loaded}/{} 个图层预览。", layers.len())
+            format!(
+                "中文字体已加载。已载入 {loaded}/{} 个图层预览。",
+                layers.len()
+            )
         } else {
-            format!("未找到 Windows 中文字体。已载入 {loaded}/{} 个图层预览。", layers.len())
+            format!(
+                "未找到 Windows 中文字体。已载入 {loaded}/{} 个图层预览。",
+                layers.len()
+            )
         };
-        if !image_errors.is_empty() { status.push_str(&format!(" 图片读取问题：{}", image_errors.join("；"))); }
-        else if layers.is_empty() { status.push_str("请检查 config/layers.txt 是否配置了图层。"); }
-        Self { root, layers, doc, proposal: None, pasted: String::new(), layer: 0,
-            frame: None, playhead: 0, playing: false, last_tick: Instant::now(), status }
+        if !image_errors.is_empty() {
+            status.push_str(&format!(" 图片读取问题：{}", image_errors.join("；")));
+        } else if layers.is_empty() {
+            status.push_str("请检查 config/layers.txt 是否配置了图层。");
+        }
+        Self {
+            root,
+            layers,
+            doc,
+            proposal: None,
+            pasted: String::new(),
+            layer: 0,
+            frame: None,
+            playhead: 0,
+            playing: false,
+            last_tick: Instant::now(),
+            drag_start: None,
+            resize_start: None,
+            status,
+        }
     }
 
-    fn selected_id(&self) -> Option<String> { self.layers.get(self.layer).map(|l| l.id.clone()) }
+    fn selected_id(&self) -> Option<String> {
+        self.layers.get(self.layer).map(|l| l.id.clone())
+    }
 
     fn track_index(&self) -> Option<usize> {
         let id = self.selected_id()?;
@@ -108,24 +152,41 @@ impl TimelineEditor {
 
     fn add_keyframe(&mut self) {
         let Some(layer) = self.layers.get(self.layer).cloned() else {
-            self.status = "当前没有可编辑图层。".into(); return;
+            self.status = "当前没有可编辑图层。".into();
+            return;
         };
         let time = self.playhead.min(self.doc.duration_ms);
         let ti = match self.doc.tracks.iter().position(|t| t.layer_id == layer.id) {
             Some(i) => i,
-            None => { self.doc.tracks.push(LayerTrack { layer_id: layer.id.clone(), keyframes: vec![] }); self.doc.tracks.len()-1 }
+            None => {
+                self.doc.tracks.push(LayerTrack {
+                    layer_id: layer.id.clone(),
+                    keyframes: vec![],
+                });
+                self.doc.tracks.len() - 1
+            }
         };
         let values = KeyframeValues {
-            x: Some(layer.base.x), y: Some(layer.base.y), scale: Some(layer.base.scale),
-            opacity: Some(layer.base.opacity), rotation_deg: Some(0.0), visible: Some(layer.base.visible)
+            x: Some(layer.base.x),
+            y: Some(layer.base.y),
+            scale: Some(layer.base.scale),
+            opacity: Some(layer.base.opacity),
+            rotation_deg: Some(0.0),
+            visible: Some(layer.base.visible),
         };
         let track = &mut self.doc.tracks[ti];
         if let Some(i) = track.keyframes.iter().position(|k| k.time_ms == time) {
-            track.keyframes[i].values = values; self.frame = Some(i);
+            track.keyframes[i].values = values;
+            self.frame = Some(i);
         } else {
-            let k = Keyframe { time_ms: time, interpolation: Interpolation::EaseInOut, values };
+            let k = Keyframe {
+                time_ms: time,
+                interpolation: Interpolation::EaseInOut,
+                values,
+            };
             let i = track.keyframes.partition_point(|k| k.time_ms < time);
-            track.keyframes.insert(i, k); self.frame = Some(i);
+            track.keyframes.insert(i, k);
+            self.frame = Some(i);
         }
         self.status = format!("已在 {time} ms 添加或更新关键帧。");
     }
@@ -144,20 +205,34 @@ impl TimelineEditor {
         match self.doc.to_json() {
             Ok(json) => {
                 let path = self.root.join("config").join("animation.json");
-                let result = fs::create_dir_all(path.parent().unwrap())
-                    .and_then(|_| fs::write(&path, json));
-                self.status = match result { Ok(()) => format!("已保存：{}", path.display()), Err(e) => format!("保存失败：{e}") };
+                let result =
+                    fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, json));
+                self.status = match result {
+                    Ok(()) => match self.save_layers() {
+                        Ok(()) => format!("动画与图层配置已保存：{}", path.display()),
+                        Err(e) => format!("动画已保存，但图层配置保存失败：{e}"),
+                    },
+                    Err(e) => format!("保存失败：{e}"),
+                };
             }
             Err(e) => self.status = format!("动画校验失败，未保存：{e}"),
         }
     }
 
     fn accept_text(&mut self, text: &str) {
-        let clean = text.trim().trim_start_matches("```json")
-            .trim_start_matches("```").trim_end_matches("```").trim();
+        let clean = text
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
         match AnimationDocument::from_json(clean) {
             Ok(candidate) => {
-                if let Some(bad) = candidate.tracks.iter().find(|t| !self.layers.iter().any(|l| l.id == t.layer_id)) {
+                if let Some(bad) = candidate
+                    .tracks
+                    .iter()
+                    .find(|t| !self.layers.iter().any(|l| l.id == t.layer_id))
+                {
                     self.status = format!("未知图层 ID：{}。原动画未改变。", bad.layer_id);
                     self.proposal = None;
                 } else {
@@ -165,17 +240,168 @@ impl TimelineEditor {
                     self.status = "方案通过结构校验。请检查轨道和关键帧摘要，再接受或拒绝。".into();
                 }
             }
-            Err(e) => { self.proposal = None; self.status = format!("JSON 校验失败，原动画未改变：{e}"); }
+            Err(e) => {
+                self.proposal = None;
+                self.status = format!("JSON 校验失败，原动画未改变：{e}");
+            }
         }
     }
 
     fn import_file(&mut self) {
-        if let Some(path) = FileDialog::new().add_filter("动画 JSON", &["json"]).pick_file() {
+        if let Some(path) = FileDialog::new()
+            .add_filter("动画 JSON", &["json"])
+            .pick_file()
+        {
             match fs::read_to_string(path) {
                 Ok(s) => self.accept_text(&s),
                 Err(e) => self.status = format!("读取失败：{e}"),
             }
         }
+    }
+
+
+    fn import_images(&mut self, ctx: &egui::Context) {
+        let Some(paths) = FileDialog::new()
+            .add_filter("图片文件", &["png", "jpg", "jpeg", "bmp"])
+            .pick_files()
+        else {
+            return;
+        };
+
+        let import_dir = self.root.join("assets").join("imported");
+        if let Err(error) = fs::create_dir_all(&import_dir) {
+            self.status = format!("无法创建图片目录：{error}");
+            return;
+        }
+
+        let mut added = 0usize;
+        let mut errors = Vec::new();
+        for source in paths {
+            let Some(file_name) = source.file_name().and_then(|name| name.to_str()) else {
+                errors.push(format!("无法识别文件名：{}", source.display()));
+                continue;
+            };
+            let original_name = Path::new(file_name);
+            let stem = original_name.file_stem().and_then(|v| v.to_str()).unwrap_or("image");
+            let extension = original_name.extension().and_then(|v| v.to_str()).unwrap_or("png");
+            let mut destination = import_dir.join(file_name);
+            let mut suffix = 1usize;
+            while destination.exists() {
+                destination = import_dir.join(format!("{stem}_{suffix}.{extension}"));
+                suffix += 1;
+            }
+            if let Err(error) = fs::copy(&source, &destination) {
+                errors.push(format!("复制 {} 失败：{error}", source.display()));
+                continue;
+            }
+            let (source_width, source_height) = match image::image_dimensions(&destination) {
+                Ok(size) if size.0 > 0 && size.1 > 0 => size,
+                Ok(_) => {
+                    let _ = fs::remove_file(&destination);
+                    errors.push(format!("图片尺寸无效：{}", source.display()));
+                    continue;
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&destination);
+                    errors.push(format!("无法读取 {}：{error}", source.display()));
+                    continue;
+                }
+            };
+            let (preview_width, preview_height, pixels) =
+                match load_preview_rgba(&destination, 1600, 900) {
+                    Ok(preview) => preview,
+                    Err(error) => {
+                        let _ = fs::remove_file(&destination);
+                        errors.push(format!("预览加载失败 {}：{error}", source.display()));
+                        continue;
+                    }
+                };
+            let texture_image = egui::ColorImage::from_rgba_unmultiplied(
+                [preview_width as usize, preview_height as usize],
+                &pixels,
+            );
+            let texture = ctx.load_texture(
+                destination.file_name().and_then(|v| v.to_str()).unwrap_or("imported-layer"),
+                texture_image,
+                egui::TextureOptions::LINEAR,
+            );
+            let relative = destination
+                .strip_prefix(&self.root)
+                .unwrap_or(&destination)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let id_key = relative.to_lowercase();
+            let id = format!("layer_{:016x}", stable_hash(id_key.as_bytes()));
+            if self.layers.iter().any(|layer| layer.id == id) {
+                errors.push(format!("图层已存在，跳过：{file_name}"));
+                let _ = fs::remove_file(&destination);
+                continue;
+            }
+
+            let fit = (1920.0 / source_width as f32)
+                .min(1080.0 / source_height as f32)
+                .min(1.0);
+            let base = LayerState {
+                x: (1920.0 - source_width as f32 * fit) * 0.5,
+                y: (1080.0 - source_height as f32 * fit) * 0.5,
+                scale: fit,
+                opacity: 1.0,
+                rotation_deg: 0.0,
+                visible: true,
+            };
+            let name = destination
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("导入图片")
+                .to_string();
+            self.layers.push(LayerInfo {
+                id,
+                name,
+                path: destination,
+                base,
+                source_size: [source_width, source_height],
+                texture: Some(texture),
+                load_error: None,
+            });
+            self.layer = self.layers.len() - 1;
+            self.frame = None;
+            added += 1;
+        }
+        self.proposal = None;
+        self.status = if errors.is_empty() {
+            format!("已导入 {added} 张图片。点击“保存动画”保存图层配置。")
+        } else {
+            format!("已导入 {added} 张图片；部分文件未导入：{}", errors.join("；"))
+        };
+    }
+
+    fn delete_layer(&mut self, index: usize) {
+        if index == 0 {
+            self.status = "背景图层固定，不能删除。".into();
+            return;
+        }
+        if index >= self.layers.len() {
+            return;
+        }
+        let removed = self.layers.remove(index);
+        self.doc.tracks.retain(|track| track.layer_id != removed.id);
+        if let Some(proposal) = self.proposal.as_mut() {
+            proposal.tracks.retain(|track| track.layer_id != removed.id);
+        }
+        if self.layers.is_empty() {
+            self.layer = 0;
+        } else if self.layer > index {
+            self.layer -= 1;
+        } else if self.layer == index {
+            self.layer = index.min(self.layers.len() - 1);
+        }
+        self.frame = None;
+        self.drag_start = None;
+        self.resize_start = None;
+        self.status = format!(
+            "已从场景删除图层“{}”；原图片文件保留。点击“保存动画”保存更改。",
+            removed.name
+        );
     }
 
     fn copy_ai_task(&mut self, ctx: &egui::Context) {
@@ -187,71 +413,242 @@ impl TimelineEditor {
         }).collect::<Vec<_>>().join(",\n");
         let task = format!(
             "请为 RustWallpaper 制作可编辑的 2D 动态壁纸关键帧 JSON。不要调用 API，不要写代码。\n画布 1920x1080；时长 {} ms；FPS {}；循环模式 {:?}。\n图层清单：\n[{}]\n当前动画：\n{}\n只使用清单中的图层 ID 和 x、y、scale、opacity、rotation_deg、visible 属性。scale 必须在 0.02..=8，opacity 在 0..=1，关键帧时间递增且不超过时长。动作克制自然，循环时首尾姿态一致。单张合并人物图只能整体移动、缩放、旋转、淡入淡出，不能独立眨眼或摆动头发。返回 version=1 的完整 JSON。",
-            self.doc.duration_ms, self.doc.fps, self.doc.loop_mode, layer_json,
-            self.doc.to_json().unwrap_or_else(|_| "{}".into()));
+            self.doc.duration_ms,
+            self.doc.fps,
+            self.doc.loop_mode,
+            layer_json,
+            self.doc.to_json().unwrap_or_else(|_| "{}".into())
+        );
         ctx.copy_text(task);
         self.status = "任务已复制。请自行打开任意 AI，将内容粘贴给它；本软件不会连接 AI。".into();
     }
 
+    fn write_state_at_playhead(&mut self, index: usize, state: LayerState) {
+        let Some(layer) = self.layers.get(index) else {
+            return;
+        };
+        let id = layer.id.clone();
+        let time = self.playhead.min(self.doc.duration_ms);
+        let ti = match self.doc.tracks.iter().position(|t| t.layer_id == id) {
+            Some(i) => i,
+            None => {
+                self.doc.tracks.push(LayerTrack {
+                    layer_id: id,
+                    keyframes: vec![],
+                });
+                self.doc.tracks.len() - 1
+            }
+        };
+        let values = KeyframeValues {
+            x: Some(state.x),
+            y: Some(state.y),
+            scale: Some(state.scale),
+            opacity: Some(state.opacity),
+            rotation_deg: Some(state.rotation_deg),
+            visible: Some(state.visible),
+        };
+        let track = &mut self.doc.tracks[ti];
+        if let Some(key) = track.keyframes.iter_mut().find(|k| k.time_ms == time) {
+            key.values = values;
+        } else {
+            let at = track.keyframes.partition_point(|k| k.time_ms < time);
+            track.keyframes.insert(
+                at,
+                Keyframe {
+                    time_ms: time,
+                    interpolation: Interpolation::EaseInOut,
+                    values,
+                },
+            );
+        }
+        self.frame = track.keyframes.iter().position(|k| k.time_ms == time);
+    }
 
-    fn draw_preview(&self, ui: &mut egui::Ui) {
-        let preview_doc = self.proposal.as_ref().unwrap_or(&self.doc);
+    fn move_layer(&mut self, index: usize, direction: isize) {
+        let target = index as isize + direction;
+        if index == 0 || target < 1 || target >= self.layers.len() as isize {
+            return;
+        }
+        self.layers.swap(index, target as usize);
+        self.layer = target as usize;
+        self.frame = None;
+        self.status = "图层顺序已调整；保存动画时一并保存图层配置。".into();
+    }
+
+    fn save_layers(&self) -> Result<(), String> {
+        let mut lines = Vec::new();
+        lines.push("# path|x|y|opacity(0-255)|visible|scale".to_string());
+        for layer in &self.layers {
+            let path = layer
+                .path
+                .strip_prefix(&self.root)
+                .unwrap_or(&layer.path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if path.contains('|') {
+                return Err(format!("图层路径包含不支持的字符 |：{path}"));
+            }
+            let opacity = (layer.base.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+            lines.push(format!(
+                "{}|{}|{}|{}|{}|{}",
+                path, layer.base.x, layer.base.y, opacity, layer.base.visible, layer.base.scale
+            ));
+        }
+        let path = self.root.join("config").join("layers.txt");
+        fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+    }
+
+    fn draw_preview(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width().max(240.0).min(900.0);
         let height = width * 9.0 / 16.0;
         let (canvas, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let painter = ui.painter_at(canvas);
         painter.rect_filled(canvas, 3.0, egui::Color32::from_rgb(28, 31, 38));
-        painter.rect_stroke(canvas, 3.0,
+        painter.rect_stroke(
+            canvas,
+            3.0,
             egui::Stroke::new(1.0, egui::Color32::from_gray(95)),
-            egui::StrokeKind::Inside);
+            egui::StrokeKind::Inside,
+        );
 
-        let scale_x = canvas.width() / 1920.0;
-        let scale_y = canvas.height() / 1080.0;
-        let time = self.playhead.min(preview_doc.duration_ms);
-        for (index, layer) in self.layers.iter().enumerate() {
-            let Some(texture) = layer.texture.as_ref() else { continue };
-            let state = preview_doc.evaluate_layer(&layer.id, time, layer.base);
-            if !state.visible || state.opacity <= 0.0 { continue; }
+        let sx = canvas.width() / 1920.0;
+        let sy = canvas.height() / 1080.0;
+        let time = self.playhead.min(self.doc.duration_ms);
+        let preview_doc = self.proposal.as_ref().unwrap_or(&self.doc);
+        let mut states = self
+            .layers
+            .iter()
+            .map(|l| preview_doc.evaluate_layer(&l.id, time, l.base))
+            .collect::<Vec<_>>();
 
+        for index in 0..self.layers.len() {
+            let layer = self.layers[index].clone();
+            let state = states[index].clone();
             let (size, center, uv) = if index == 0 {
-                let source_aspect = layer.source_size[0].max(1) as f32
-                    / layer.source_size[1].max(1) as f32;
+                let aspect =
+                    layer.source_size[0].max(1) as f32 / layer.source_size[1].max(1) as f32;
                 let canvas_aspect = 1920.0 / 1080.0;
-                let uv = if source_aspect > canvas_aspect {
-                    let visible = canvas_aspect / source_aspect;
+                let uv = if aspect > canvas_aspect {
+                    let visible = canvas_aspect / aspect;
                     let left = (1.0 - visible) * 0.5;
                     egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(left + visible, 1.0))
                 } else {
-                    let visible = source_aspect / canvas_aspect;
+                    let visible = aspect / canvas_aspect;
                     let top = (1.0 - visible) * 0.5;
                     egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, top + visible))
                 };
-                (canvas.size() * state.scale,
-                    canvas.center() + egui::vec2(state.x * scale_x, state.y * scale_y), uv)
+                (
+                    canvas.size() * state.scale,
+                    canvas.center() + egui::vec2(state.x * sx, state.y * sy),
+                    uv,
+                )
             } else {
-                let source_width = layer.source_size[0] as f32;
-                let source_height = layer.source_size[1] as f32;
-                (egui::vec2(source_width * scale_x, source_height * scale_y) * state.scale,
-                    canvas.min + egui::vec2(
-                        (state.x + source_width * 0.5) * scale_x,
-                        (state.y + source_height * 0.5) * scale_y),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)))
+                let w = layer.source_size[0] as f32;
+                let h = layer.source_size[1] as f32;
+                (
+                    egui::vec2(w * sx, h * sy) * state.scale,
+                    canvas.min + egui::vec2((state.x + w * 0.5) * sx, (state.y + h * 0.5) * sy),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                )
             };
-            draw_rotated_texture(&painter, texture, center, size,
-                state.rotation_deg.to_radians(), state.opacity, uv);
+            let rect = egui::Rect::from_center_size(center, size);
+            let is_selected = self.layer == index && self.proposal.is_none() && index != 0;
+            if index != 0 && self.proposal.is_none() && state.visible {
+                let response = ui.interact(
+                    rect,
+                    ui.make_persistent_id(("timeline-layer", &layer.id)),
+                    egui::Sense::click_and_drag(),
+                );
+                if response.clicked() {
+                    self.layer = index;
+                    self.frame = None;
+                }
+                if response.drag_started() {
+                    self.playing = false;
+                    self.drag_start = response
+                        .interact_pointer_pos()
+                        .map(|pointer| (index, pointer, states[index]));
+                }
+                if response.dragged() {
+                    if let (Some((drag_index, start_pointer, start_state)), Some(pointer)) =
+                        (self.drag_start, response.interact_pointer_pos())
+                    {
+                        if drag_index == index {
+                            let delta = pointer - start_pointer;
+                            states[index] = translate_layer_from_pointer(start_state, delta, sx, sy);
+                            self.write_state_at_playhead(index, states[index]);
+                        }
+                    }
+                }
+                if response.drag_stopped() {
+                    self.drag_start = None;
+                }
+            }
+            if state.visible && state.opacity > 0.0 {
+                if let Some(texture) = layer.texture.as_ref() {
+                    draw_rotated_texture(
+                        &painter,
+                        texture,
+                        center,
+                        size,
+                        state.rotation_deg.to_radians(),
+                        state.opacity,
+                        uv,
+                    );
+                }
+            }
+            if is_selected {
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(2.0, egui::Color32::from_rgb(70, 170, 255)),
+                    egui::StrokeKind::Inside,
+                );
+                let handle =
+                    egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(14.0, 14.0));
+                painter.rect_filled(handle, 2.0, egui::Color32::from_rgb(70, 170, 255));
+                let resize = ui.interact(
+                    handle,
+                    ui.make_persistent_id(("timeline-resize", &layer.id)),
+                    egui::Sense::drag(),
+                );
+                if resize.drag_started() {
+                    self.playing = false;
+                    self.resize_start = resize
+                        .interact_pointer_pos()
+                        .map(|p| (index, p, states[index].scale));
+                }
+                if resize.dragged() {
+                    if let (Some((ri, start, initial)), Some(pointer)) =
+                        (self.resize_start, resize.interact_pointer_pos())
+                    {
+                        if ri == index {
+                            let base = (layer.source_size[0] as f32 * sx).max(1.0);
+                            states[index].scale =
+                                (initial + (pointer.x - start.x) / base).clamp(0.02, 8.0);
+                            self.write_state_at_playhead(index, states[index].clone());
+                        }
+                    }
+                }
+                if resize.drag_stopped() {
+                    self.resize_start = None;
+                }
+            }
         }
-
-        if self.layers.iter().all(|layer| layer.texture.is_none()) {
-            painter.text(canvas.center(), egui::Align2::CENTER_CENTER,
-                "没有可预览的图层图片\n请检查 config/layers.txt 和图片路径",
-                egui::FontId::proportional(18.0), egui::Color32::LIGHT_RED);
+        if self.layers.iter().all(|l| l.texture.is_none()) {
+            painter.text(
+                canvas.center(),
+                egui::Align2::CENTER_CENTER,
+                "没有可预览的图层图片\\n请检查 config/layers.txt 和图片路径",
+                egui::FontId::proportional(18.0),
+                egui::Color32::LIGHT_RED,
+            );
         }
-        let label = if self.proposal.is_some() {
-            format!("候选方案预览 · {} ms", time)
+        ui.label(if self.proposal.is_some() {
+            format!("候选方案预览 · {} ms（候选模式下不可直接拖动）", time)
         } else {
             format!("当前动画预览 · {} ms", time)
-        };
-        ui.label(label);
+        });
     }
 
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
@@ -259,21 +656,36 @@ impl TimelineEditor {
         ui.horizontal(|ui| {
             ui.label("播放头");
             ui.add(egui::Slider::new(&mut self.playhead, 0..=self.doc.duration_ms).suffix(" ms"));
-            if ui.button("添加关键帧").clicked() { self.add_keyframe(); }
-            if ui.button("删除关键帧").clicked() { self.delete_keyframe(); }
+            if ui.button("添加关键帧").clicked() {
+                self.add_keyframe();
+            }
+            if ui.button("删除关键帧").clicked() {
+                self.delete_keyframe();
+            }
         });
         let duration = self.doc.duration_ms.max(1);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
-        p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, egui::Color32::GRAY));
+        p.line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            egui::Stroke::new(1.0, egui::Color32::GRAY),
+        );
         for i in 0..=10 {
             let x = rect.left() + rect.width() * i as f32 / 10.0;
-            p.text(egui::pos2(x, rect.top()), egui::Align2::CENTER_TOP,
-                format!("{}s", duration * i / 10 / 1000), egui::FontId::proportional(11.0), egui::Color32::LIGHT_GRAY);
+            p.text(
+                egui::pos2(x, rect.top()),
+                egui::Align2::CENTER_TOP,
+                format!("{}s", duration * i / 10 / 1000),
+                egui::FontId::proportional(11.0),
+                egui::Color32::LIGHT_GRAY,
+            );
         }
         let x = rect.left() + rect.width() * self.playhead as f32 / duration as f32;
-        p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(2.0, egui::Color32::YELLOW));
+        p.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(2.0, egui::Color32::YELLOW),
+        );
         for li in 0..self.layers.len() {
             let layer = self.layers[li].clone();
             ui.label(format!("{}  [{}]", layer.name, layer.id));
@@ -282,17 +694,39 @@ impl TimelineEditor {
                 if let Some(track) = track {
                     for (ki, key) in track.keyframes.iter().enumerate() {
                         let selected = li == self.layer && self.frame == Some(ki);
-                        if ui.selectable_label(selected, format!("◆ {} ms", key.time_ms)).clicked() {
-                            self.layer = li; self.frame = Some(ki); self.playhead = key.time_ms;
+                        if ui
+                            .selectable_label(selected, format!("◆ {} ms", key.time_ms))
+                            .clicked()
+                        {
+                            self.layer = li;
+                            self.frame = Some(ki);
+                            self.playhead = key.time_ms;
                         }
                     }
-                } else { ui.weak("尚无关键帧"); }
+                } else {
+                    ui.weak("尚无关键帧");
+                }
             });
             ui.separator();
         }
     }
 }
 
+fn translate_layer_from_pointer(
+    start: LayerState,
+    pointer_delta: egui::Vec2,
+    scale_x: f32,
+    scale_y: f32,
+) -> LayerState {
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return start;
+    }
+    LayerState {
+        x: start.x + pointer_delta.x / scale_x,
+        y: start.y + pointer_delta.y / scale_y,
+        ..start
+    }
+}
 
 fn draw_rotated_texture(
     painter: &egui::Painter,
@@ -303,24 +737,38 @@ fn draw_rotated_texture(
     opacity: f32,
     uv: egui::Rect,
 ) {
-    if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0.0 || size.y <= 0.0
-        || !angle.is_finite() { return; }
+    if !size.x.is_finite()
+        || !size.y.is_finite()
+        || size.x <= 0.0
+        || size.y <= 0.0
+        || !angle.is_finite()
+    {
+        return;
+    }
     let half = size * 0.5;
     let (sin, cos) = angle.sin_cos();
-    let rotate = |point: egui::Vec2| egui::vec2(
-        point.x * cos - point.y * sin, point.x * sin + point.y * cos);
+    let rotate = |point: egui::Vec2| {
+        egui::vec2(point.x * cos - point.y * sin, point.x * sin + point.y * cos)
+    };
     let positions = [
         center + rotate(egui::vec2(-half.x, -half.y)),
         center + rotate(egui::vec2(half.x, -half.y)),
         center + rotate(egui::vec2(half.x, half.y)),
         center + rotate(egui::vec2(-half.x, half.y)),
     ];
-    let uvs = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
+    let uvs = [
+        uv.left_top(),
+        uv.right_top(),
+        uv.right_bottom(),
+        uv.left_bottom(),
+    ];
     let tint = egui::Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0) as u8);
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for index in 0..4 {
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: positions[index], uv: uvs[index], color: tint,
+            pos: positions[index],
+            uv: uvs[index],
+            color: tint,
         });
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
@@ -333,68 +781,181 @@ impl eframe::App for TimelineEditor {
             let now = Instant::now();
             let elapsed = now.duration_since(self.last_tick).as_millis() as u64;
             self.last_tick = now;
-            self.playhead = self.doc.timeline_time(self.playhead.saturating_add(elapsed));
-            if self.doc.loop_mode == LoopMode::Once && self.playhead >= self.doc.duration_ms { self.playing = false; }
+            self.playhead = self
+                .doc
+                .timeline_time(self.playhead.saturating_add(elapsed));
+            if self.doc.loop_mode == LoopMode::Once && self.playhead >= self.doc.duration_ms {
+                self.playing = false;
+            }
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         egui::TopBottomPanel::top("timeline-toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("RustWallpaper · 时间轴");
-                if ui.button(if self.playing { "暂停" } else { "播放" }).clicked() { self.playing = !self.playing; self.last_tick = Instant::now(); }
-                if ui.button("停止").clicked() { self.playing = false; self.playhead = 0; }
-                if ui.button("保存动画").clicked() { self.save(); }
-                if ui.button("导入 JSON").clicked() { self.import_file(); }
-                if ui.button("复制完整 AI 任务").clicked() { self.copy_ai_task(ctx); }
+                if ui
+                    .button(if self.playing { "暂停" } else { "播放" })
+                    .clicked()
+                {
+                    self.playing = !self.playing;
+                    self.last_tick = Instant::now();
+                }
+                if ui.button("停止").clicked() {
+                    self.playing = false;
+                    self.playhead = 0;
+                }
+                if ui.button("保存动画").clicked() {
+                    self.save();
+                }
+                if ui.button("导入图片").clicked() {
+                    self.import_images(ctx);
+                }
+                if ui.button("导入 JSON").clicked() {
+                    self.import_file();
+                }
+                if ui.button("复制完整 AI 任务").clicked() {
+                    self.copy_ai_task(ctx);
+                }
             });
             ui.horizontal(|ui| {
-                ui.label("时长 ms"); ui.add(egui::DragValue::new(&mut self.doc.duration_ms).range(100..=86_400_000).speed(100));
-                ui.label("FPS"); ui.add(egui::DragValue::new(&mut self.doc.fps).range(1..=120));
+                ui.label("时长 ms");
+                ui.add(
+                    egui::DragValue::new(&mut self.doc.duration_ms)
+                        .range(100..=86_400_000)
+                        .speed(100),
+                );
+                ui.label("FPS");
+                ui.add(egui::DragValue::new(&mut self.doc.fps).range(1..=120));
                 ui.label("循环");
-                egui::ComboBox::from_id_salt("loop-mode").selected_text(format!("{:?}", self.doc.loop_mode)).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Loop, "循环");
-                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Once, "播放一次");
-                    ui.selectable_value(&mut self.doc.loop_mode, LoopMode::PingPong, "往返");
-                });
+                egui::ComboBox::from_id_salt("loop-mode")
+                    .selected_text(format!("{:?}", self.doc.loop_mode))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Loop, "循环");
+                        ui.selectable_value(&mut self.doc.loop_mode, LoopMode::Once, "播放一次");
+                        ui.selectable_value(&mut self.doc.loop_mode, LoopMode::PingPong, "往返");
+                    });
             });
         });
-        egui::SidePanel::left("timeline-layer-list").show(ctx, |ui| {
+        egui::SidePanel::left("timeline-layer-list").default_width(285.0).show(ctx, |ui| {
             ui.heading("图层");
-            for i in 0..self.layers.len() {
+            if ui.button("＋ 导入图片").clicked() {
+                self.import_images(ctx);
+            }
+            let layer_count = self.layers.len();
+            let mut delete_requested = None;
+            for i in 0..layer_count {
                 let name = self.layers[i].name.clone();
-                if ui.selectable_label(self.layer == i, &name).clicked() { self.layer = i; self.frame = None; }
+                let id = self.layers[i].id.clone();
+                let state = self.doc.evaluate_layer(
+                    &id,
+                    self.playhead.min(self.doc.duration_ms),
+                    self.layers[i].base,
+                );
+                ui.push_id(("layer-row", &id), |ui| {
+                    ui.horizontal(|ui| {
+                        let mut visible = state.visible;
+                        if ui.checkbox(&mut visible, "").changed() {
+                            let mut updated = state;
+                            updated.visible = visible;
+                            self.write_state_at_playhead(i, updated);
+                        }
+                        if ui.selectable_label(self.layer == i, &name).clicked() {
+                            self.layer = i;
+                            self.frame = None;
+                        }
+                        if ui.add_enabled(i > 1, egui::Button::new("↑")).clicked() {
+                            self.move_layer(i, -1);
+                        }
+                        if ui.add_enabled(i > 0 && i + 1 < layer_count, egui::Button::new("↓")).clicked() {
+                            self.move_layer(i, 1);
+                        }
+                        if i > 0 && ui.small_button("删除").clicked() {
+                            delete_requested = Some(i);
+                        }
+                    });
+                });
+                if delete_requested.is_some() {
+                    break;
+                }
+            }
+            if let Some(index) = delete_requested {
+                self.delete_layer(index);
             }
             ui.separator();
-            ui.small("图层 ID 由相对路径生成；重命名或移动图片会改变 ID。");
+            ui.small("背景图层固定在首位且不可删除；前景图层可调整顺序或删除。");
+            ui.small("删除图层只会从场景和动画中移除，原图片文件会保留。");
+            ui.small("拖动画面中的图层可移动，拖动蓝色角点可缩放。");
         });
-        egui::SidePanel::right("timeline-key-properties").default_width(230.0).show(ctx, |ui| {
-            ui.heading("关键帧属性");
-            let duration_ms = self.doc.duration_ms;
-            if let (Some(ti), Some(ki)) = (self.track_index(), self.frame) {
-                if ti < self.doc.tracks.len() && ki < self.doc.tracks[ti].keyframes.len() {
-                    let keyframes = &mut self.doc.tracks[ti].keyframes;
-                    let min_time = if ki > 0 { keyframes[ki - 1].time_ms.saturating_add(1) } else { 0 };
-                    let max_time = if ki + 1 < keyframes.len() { keyframes[ki + 1].time_ms.saturating_sub(1) } else { duration_ms };
-                    let frame = &mut keyframes[ki];
-                    ui.add(egui::DragValue::new(&mut frame.time_ms)
-                        .range(min_time..=max_time.max(min_time))
-                        .speed(10).prefix("时间 ms "));
-                    frame.time_ms = frame.time_ms.clamp(min_time, max_time.max(min_time));
-                    egui::ComboBox::from_id_salt("interpolation").selected_text(format!("{:?}", frame.interpolation)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut frame.interpolation, Interpolation::Step, "阶梯");
-                        ui.selectable_value(&mut frame.interpolation, Interpolation::Linear, "线性");
-                        ui.selectable_value(&mut frame.interpolation, Interpolation::EaseInOut, "缓入缓出");
-                    });
-                    let v = &mut frame.values;
-                    ui.add(egui::DragValue::new(v.x.get_or_insert(0.0)).prefix("X "));
-                    ui.add(egui::DragValue::new(v.y.get_or_insert(0.0)).prefix("Y "));
-                    ui.add(egui::DragValue::new(v.scale.get_or_insert(1.0)).speed(0.01).prefix("缩放 "));
-                    ui.add(egui::Slider::new(v.opacity.get_or_insert(1.0), 0.0..=1.0).text("透明度"));
-                    ui.add(egui::DragValue::new(v.rotation_deg.get_or_insert(0.0)).prefix("旋转° "));
-                    if let Some(visible) = v.visible.as_mut() { ui.checkbox(visible, "显示图层"); }
-                    else if ui.button("添加显示状态").clicked() { v.visible = Some(true); }
+        egui::SidePanel::right("timeline-key-properties")
+            .default_width(230.0)
+            .show(ctx, |ui| {
+                ui.heading("关键帧属性");
+                let duration_ms = self.doc.duration_ms;
+                if let (Some(ti), Some(ki)) = (self.track_index(), self.frame) {
+                    if ti < self.doc.tracks.len() && ki < self.doc.tracks[ti].keyframes.len() {
+                        let keyframes = &mut self.doc.tracks[ti].keyframes;
+                        let min_time = if ki > 0 {
+                            keyframes[ki - 1].time_ms.saturating_add(1)
+                        } else {
+                            0
+                        };
+                        let max_time = if ki + 1 < keyframes.len() {
+                            keyframes[ki + 1].time_ms.saturating_sub(1)
+                        } else {
+                            duration_ms
+                        };
+                        let frame = &mut keyframes[ki];
+                        ui.add(
+                            egui::DragValue::new(&mut frame.time_ms)
+                                .range(min_time..=max_time.max(min_time))
+                                .speed(10)
+                                .prefix("时间 ms "),
+                        );
+                        frame.time_ms = frame.time_ms.clamp(min_time, max_time.max(min_time));
+                        egui::ComboBox::from_id_salt("interpolation")
+                            .selected_text(format!("{:?}", frame.interpolation))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut frame.interpolation,
+                                    Interpolation::Step,
+                                    "阶梯",
+                                );
+                                ui.selectable_value(
+                                    &mut frame.interpolation,
+                                    Interpolation::Linear,
+                                    "线性",
+                                );
+                                ui.selectable_value(
+                                    &mut frame.interpolation,
+                                    Interpolation::EaseInOut,
+                                    "缓入缓出",
+                                );
+                            });
+                        let v = &mut frame.values;
+                        ui.add(egui::DragValue::new(v.x.get_or_insert(0.0)).prefix("X "));
+                        ui.add(egui::DragValue::new(v.y.get_or_insert(0.0)).prefix("Y "));
+                        ui.add(
+                            egui::DragValue::new(v.scale.get_or_insert(1.0))
+                                .speed(0.01)
+                                .prefix("缩放 "),
+                        );
+                        ui.add(
+                            egui::Slider::new(v.opacity.get_or_insert(1.0), 0.0..=1.0)
+                                .text("透明度"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(v.rotation_deg.get_or_insert(0.0))
+                                .prefix("旋转° "),
+                        );
+                        if let Some(visible) = v.visible.as_mut() {
+                            ui.checkbox(visible, "显示图层");
+                        } else if ui.button("添加显示状态").clicked() {
+                            v.visible = Some(true);
+                        }
+                    }
+                } else {
+                    ui.label("在时间轴上选择一个关键帧。");
                 }
-            } else { ui.label("在时间轴上选择一个关键帧。"); }
-        });
+            });
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("画面预览");
@@ -426,45 +987,80 @@ impl eframe::App for TimelineEditor {
             }
             });
         });
-        egui::TopBottomPanel::bottom("timeline-status").show(ctx, |ui| { ui.label(&self.status); });
+        egui::TopBottomPanel::bottom("timeline-status").show(ctx, |ui| {
+            ui.label(&self.status);
+        });
     }
 }
 
 fn read_layers(root: &Path, path: &Path) -> Vec<LayerInfo> {
-    let Ok(text) = fs::read_to_string(path) else { return vec![] };
-    text.lines().filter_map(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') { return None; }
-        let f = line.split('|').map(str::trim).collect::<Vec<_>>();
-        if f.len() < 5 { return None; }
-        let key = f[0].replace(char::from(92), "/").to_lowercase();
-        let id = format!("layer_{:016x}", stable_hash(key.as_bytes()));
-        let source = Path::new(f[0]);
-        let source = if source.is_absolute() { source.to_path_buf() } else { root.join(source) };
-        let name = source.file_name().and_then(|s| s.to_str()).unwrap_or("图片图层").to_string();
-        let source_size = image::image_dimensions(&source).unwrap_or((0, 0));
-        let base = LayerState {
-            x: f[1].parse().unwrap_or(0.0), y: f[2].parse().unwrap_or(0.0),
-            opacity: f[3].parse::<u8>().unwrap_or(255) as f32 / 255.0,
-            visible: matches!(f[4].to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
-            scale: f.get(5).and_then(|s| s.parse().ok()).unwrap_or(1.0), rotation_deg: 0.0,
-        };
-        Some(LayerInfo { id, name, path: source, base,
-            source_size: [source_size.0, source_size.1], texture: None, load_error: None })
-    }).collect()
+    let Ok(text) = fs::read_to_string(path) else {
+        return vec![];
+    };
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let f = line.split('|').map(str::trim).collect::<Vec<_>>();
+            if f.len() < 5 {
+                return None;
+            }
+            let key = f[0].replace(char::from(92), "/").to_lowercase();
+            let id = format!("layer_{:016x}", stable_hash(key.as_bytes()));
+            let source = Path::new(f[0]);
+            let source = if source.is_absolute() {
+                source.to_path_buf()
+            } else {
+                root.join(source)
+            };
+            let name = source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("图片图层")
+                .to_string();
+            let source_size = image::image_dimensions(&source).unwrap_or((0, 0));
+            let base = LayerState {
+                x: f[1].parse().unwrap_or(0.0),
+                y: f[2].parse().unwrap_or(0.0),
+                opacity: f[3].parse::<u8>().unwrap_or(255) as f32 / 255.0,
+                visible: matches!(f[4].to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+                scale: f.get(5).and_then(|s| s.parse().ok()).unwrap_or(1.0),
+                rotation_deg: 0.0,
+            };
+            Some(LayerInfo {
+                id,
+                name,
+                path: source,
+                base,
+                source_size: [source_size.0, source_size.1],
+                texture: None,
+                load_error: None,
+            })
+        })
+        .collect()
 }
 
 fn stable_hash(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325_u64;
-    for byte in bytes { hash ^= u64::from(*byte); hash = hash.wrapping_mul(0x100000001b3); }
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
     hash
 }
 
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1440.0, 1000.0]).with_min_inner_size([1100.0, 760.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 1000.0])
+            .with_min_inner_size([1100.0, 760.0]),
         ..Default::default()
     };
-    eframe::run_native("RustWallpaper - 时间轴与 AI 协作", options,
-        Box::new(|cc| Ok(Box::new(TimelineEditor::new(cc)))))
+    eframe::run_native(
+        "RustWallpaper - 时间轴与 AI 协作",
+        options,
+        Box::new(|cc| Ok(Box::new(TimelineEditor::new(cc)))),
+    )
 }
