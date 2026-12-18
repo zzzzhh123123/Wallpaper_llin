@@ -1,3 +1,5 @@
+mod image_preview;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -45,13 +47,13 @@ impl EditorLayer {
             return Ok(());
         }
 
-        // Preview textures are reduced to keep the editor responsive. The
-        // original file remains untouched and is used by the wallpaper renderer.
-        let decoded = image::open(&self.source)
-            .map_err(|error| format!("无法解码图片 {}：{error}", self.source.display()))?;
-        let preview = decoded.thumbnail(1600, 900).to_rgba8();
-        let size = [preview.width() as usize, preview.height() as usize];
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, preview.as_raw());
+        // WIC scales during decoding, so very large source images do not need
+        // a full-resolution RGBA allocation just to display a small preview.
+        // The original file remains untouched and is used by the wallpaper renderer.
+        let (width, height, pixels) =
+            image_preview::load_preview_rgba(&self.source, 1600, 900)?;
+        let size = [width as usize, height as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
         self.texture = Some(ctx.load_texture(
             self.source
                 .file_name()
