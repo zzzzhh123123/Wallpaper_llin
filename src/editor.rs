@@ -65,70 +65,6 @@ impl EditorLayer {
 }
 
 
-/// Snap a moving layer's edges to the edges of other visible layers.
-/// Coordinates and threshold are in the 1920x1080 design space.
-fn snap_layer_position(
-    layers: &[EditorLayer],
-    moving_index: usize,
-    proposed_x: i64,
-    proposed_y: i64,
-) -> (i64, i64, bool) {
-    const SNAP_DISTANCE: f32 = 12.0;
-
-    let moving = &layers[moving_index];
-    let moving_width = moving.source_size[0] as f32 * moving.scale;
-    let moving_height = moving.source_size[1] as f32 * moving.scale;
-    let mut snapped_x = proposed_x as f32;
-    let mut snapped_y = proposed_y as f32;
-    let mut best_x = SNAP_DISTANCE;
-    let mut best_y = SNAP_DISTANCE;
-
-    for (index, other) in layers.iter().enumerate() {
-        if index == moving_index || !other.visible {
-            continue;
-        }
-
-        let other_x = other.x as f32;
-        let other_y = other.y as f32;
-        let other_width = other.source_size[0] as f32 * other.scale;
-        let other_height = other.source_size[1] as f32 * other.scale;
-
-        let x_candidates = [
-            other_x,
-            other_x + other_width,
-            other_x - moving_width,
-            other_x + other_width - moving_width,
-        ];
-        for candidate in x_candidates {
-            let distance = (candidate - snapped_x).abs();
-            if distance < best_x {
-                best_x = distance;
-                snapped_x = candidate;
-            }
-        }
-
-        let y_candidates = [
-            other_y,
-            other_y + other_height,
-            other_y - moving_height,
-            other_y + other_height - moving_height,
-        ];
-        for candidate in y_candidates {
-            let distance = (candidate - snapped_y).abs();
-            if distance < best_y {
-                best_y = distance;
-                snapped_y = candidate;
-            }
-        }
-    }
-
-    (
-        snapped_x.round() as i64,
-        snapped_y.round() as i64,
-        best_x < SNAP_DISTANCE || best_y < SNAP_DISTANCE,
-    )
-}
-
 fn background_uv(source_size: [u32; 2], target_size: Vec2) -> Rect {
     let source_aspect = source_size[0] as f32 / source_size[1].max(1) as f32;
     let target_aspect = target_size.x / target_size.y.max(1.0);
@@ -614,7 +550,7 @@ impl eframe::App for WallpaperEditor {
                     let selected = self.selected == Some(index);
                     ui.horizontal(|ui| {
                         let visible = &mut self.layers[index].visible;
-                        ui.checkbox(visible, "");
+                        ui.checkbox(visible, "显示");
                         let name = self.layers[index]
                             .source
                             .file_name()
@@ -652,7 +588,7 @@ impl eframe::App for WallpaperEditor {
                 }
                 ui.separator();
                 ui.label("列表越靠下，图层越靠前。");
-                ui.label("每行复选框独立控制该图层显示/隐藏。");
+                ui.label("每行“显示”复选框独立控制对应图层。");
             });
 
         egui::SidePanel::right("properties")
