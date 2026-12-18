@@ -70,6 +70,8 @@ pub struct WallpaperEditor {
     selected: Option<usize>,
     status: String,
     show_grid: bool,
+    // Offset from the grabbed point to the image's top-left corner, in canvas points.
+    drag_offset: Option<(usize, Vec2)>,
     wallpaper_process: Option<Child>,
 }
 
@@ -159,6 +161,7 @@ impl WallpaperEditor {
                 "未找到可用的中文字体，请确认 Windows 已安装简体中文字体。".to_string()
             },
             show_grid: false,
+            drag_offset: None,
             wallpaper_process: None,
         }
     }
@@ -308,12 +311,12 @@ impl WallpaperEditor {
                     layer.source_size[1] as f32 * scale * layer.scale,
                 )
             };
-            let image_pos = if is_background {
+            let mut image_pos = if is_background {
                 origin
             } else {
                 origin + Vec2::new(layer.x as f32 * scale, layer.y as f32 * scale)
             };
-            let image_rect = Rect::from_min_size(image_pos, image_size);
+            let mut image_rect = Rect::from_min_size(image_pos, image_size);
             let response = ui.interact(
                 image_rect,
                 ui.make_persistent_id(("wallpaper-layer", index)),
@@ -323,10 +326,35 @@ impl WallpaperEditor {
             if response.clicked() {
                 self.selected = Some(index);
             }
+
+            // Remember exactly where the pointer grabbed the image. Position
+            // the image from that anchor on every frame instead of accumulating
+            // frame deltas, which can drift or feel detached from the pointer.
+            if response.drag_started() && !is_background {
+                self.drag_offset = response
+                    .interact_pointer_pos()
+                    .map(|pointer| (index, pointer - image_rect.min));
+            }
             if response.dragged() && !is_background {
-                let delta = response.drag_motion();
-                layer.x += (delta.x / scale).round() as i64;
-                layer.y += (delta.y / scale).round() as i64;
+                if let (Some((dragged_index, offset)), Some(pointer)) =
+                    (self.drag_offset, response.interact_pointer_pos())
+                {
+                    if dragged_index == index {
+                        image_pos = pointer - offset;
+                        layer.x = ((image_pos.x - origin.x) / scale).round() as i64;
+                        layer.y = ((image_pos.y - origin.y) / scale).round() as i64;
+                        // Rebuild the rectangle immediately so the preview
+                        // follows the pointer in this same frame.
+                        image_pos = origin + Vec2::new(
+                            layer.x as f32 * scale,
+                            layer.y as f32 * scale,
+                        );
+                        image_rect = Rect::from_min_size(image_pos, image_size);
+                    }
+                }
+            }
+            if response.drag_stopped() {
+                self.drag_offset = None;
             }
 
             if let Some(texture) = &layer.texture {
