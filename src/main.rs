@@ -1,4 +1,5 @@
 mod editor;
+mod image_decode;
 mod renderer;
 mod scene;
 mod system;
