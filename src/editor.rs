@@ -281,7 +281,7 @@ impl WallpaperEditor {
                 );
                 painter.line_segment(
                     [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
-                    Stroke::new(1.0, grid_color),
+                    Stroke::new(1.0_f32, grid_color),
                 );
             }
         }
@@ -387,7 +387,7 @@ impl eframe::App for WallpaperEditor {
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("RustWallpaper");
+                ui.heading("动态壁纸编辑器");
                 ui.separator();
                 if ui.button("导入图片").clicked() {
                     self.import_dialog();
@@ -532,7 +532,7 @@ pub fn run() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "RustWallpaper 壁纸编辑器",
+        "RustWallpaper - 动态壁纸编辑器",
         options,
         Box::new(|cc| Ok(Box::new(WallpaperEditor::new(cc)))),
     )
