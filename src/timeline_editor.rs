@@ -99,7 +99,7 @@ impl TimelineEditor {
                     self.proposal = None;
                 } else {
                     self.proposal = Some(candidate);
-                    self.status = "方案通过校验，请检查后接受或拒绝。".into();
+                    self.status = "方案通过结构校验。请检查轨道和关键帧摘要，再接受或拒绝。".into();
                 }
             }
             Err(e) => { self.proposal = None; self.status = format!("JSON 校验失败，原动画未改变：{e}"); }
@@ -241,9 +241,9 @@ impl eframe::App for TimelineEditor {
             self.timeline_ui(ui);
             ui.separator();
             ui.heading("外部 AI 协作（不调用 API）");
-            ui.label("复制任务后自行使用 AI。把 AI 返回的 JSON 粘贴到下方，校验通过后再接受。");
+            ui.label("复制任务后自行使用 AI。把 AI 返回的 JSON 粘贴到下方；当前版本先做结构校验和方案摘要，画面级预览将在后续接入。");
             ui.horizontal(|ui| {
-                if ui.button("校验并预览").clicked() { let s = self.pasted.clone(); self.accept_text(&s); }
+                if ui.button("校验方案").clicked() { let s = self.pasted.clone(); self.accept_text(&s); }
                 if ui.button("导入文件").clicked() { self.import_file(); }
             });
             ui.add(egui::TextEdit::multiline(&mut self.pasted).desired_rows(5).hint_text("在此粘贴 AI 返回的 JSON"));
