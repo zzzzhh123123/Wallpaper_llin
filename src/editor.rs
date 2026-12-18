@@ -391,8 +391,8 @@ impl WallpaperEditor {
                         let moving_height = layer.source_size[1] as f32 * layer.scale;
                         let mut snap_x = proposed_x as f32;
                         let mut snap_y = proposed_y as f32;
-                        let mut best_x = 12.0_f32;
-                        let mut best_y = 12.0_f32;
+                        let mut best_x = 20.0_f32;
+                        let mut best_y = 20.0_f32;
                         for (other_index, other_x, other_y, other_w, other_h, visible) in &other_bounds {
                             // The background is a full-canvas crop, not a normal
                             // movable layer and therefore is not a snap target.
@@ -436,8 +436,8 @@ impl WallpaperEditor {
                                 }
                             }
                         }
-                        layer.x = if best_x < 12.0 { snap_x.round() as i64 } else { proposed_x };
-                        layer.y = if best_y < 12.0 { snap_y.round() as i64 } else { proposed_y };
+                        layer.x = if best_x < 20.0 { snap_x.round() as i64 } else { proposed_x };
+                        layer.y = if best_y < 20.0 { snap_y.round() as i64 } else { proposed_y };
                         image_pos = origin + Vec2::new(
                             layer.x as f32 * scale,
                             layer.y as f32 * scale,
