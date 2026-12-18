@@ -1,12 +1,21 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
+    thread,
+    time::Duration,
 };
 
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rfd::FileDialog;
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE},
+    },
+};
 
 use crate::scene::{ImageLayer, ImageScene};
 
@@ -87,7 +96,6 @@ pub struct WallpaperEditor {
     show_grid: bool,
     // Offset from the grabbed point to the image's top-left corner, in canvas points.
     drag_offset: Option<(usize, Vec2)>,
-    wallpaper_process: Option<Child>,
 }
 
 fn configure_chinese_font(ctx: &egui::Context) -> bool {
@@ -177,7 +185,6 @@ impl WallpaperEditor {
             },
             show_grid: false,
             drag_offset: None,
-            wallpaper_process: None,
         }
     }
 
@@ -265,34 +272,23 @@ impl WallpaperEditor {
             return;
         }
 
-        // Restart only the renderer process created by this editor so newly
-        // saved visibility, positions, scales and layer order take effect.
-        // The editor itself is never closed by this action.
-        if let Some(mut process) = self.wallpaper_process.take() {
-            match process.try_wait() {
-                Ok(None) => {
-                    if let Err(error) = process.kill() {
-                        self.status = format!("配置已保存，但无法重启旧壁纸进程：{error}");
-                        self.wallpaper_process = Some(process);
-                        return;
-                    }
-                    let _ = process.wait();
-                }
-                Ok(Some(_)) => {}
-                Err(error) => {
-                    self.status = format!("检查旧壁纸进程失败：{error}");
-                    self.wallpaper_process = Some(process);
-                    return;
-                }
-            }
+        // The player process owns the tray icon and the desktop renderer.
+        // Ask that process to exit cleanly before starting its replacement;
+        // this avoids stacking multiple wallpaper windows and tray icons.
+        let class_name: Vec<u16> = "WallpaperLLinWindow\\0".encode_utf16().collect();
+        let player = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()) };
+        if !player.0.is_null() {
+            let _ = unsafe {
+                PostMessageW(player, WM_CLOSE, WPARAM(0), LPARAM(0))
+            };
+            thread::sleep(Duration::from_millis(250));
         }
 
         match std::env::current_exe() {
             Ok(executable) => match Command::new(executable).spawn() {
-                Ok(process) => {
-                    self.wallpaper_process = Some(process);
-                    // Bring the editor back to the foreground after the
-                    // renderer attaches its child window to the desktop host.
+                Ok(_process) => {
+                    // The replacement player is independent of the editor and
+                    // remains running after the editor window is closed.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.status = "已重新应用桌面壁纸；编辑器保持打开。".to_string();
                 }
