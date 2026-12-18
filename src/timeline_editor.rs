@@ -2,9 +2,18 @@ use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 use eframe::egui;
 use rfd::FileDialog;
 use crate::animation::{AnimationDocument, Interpolation, Keyframe, KeyframeValues, LayerState, LayerTrack, LoopMode};
+use crate::image_decode::load_preview_rgba;
 
 #[derive(Clone)]
-struct LayerInfo { id: String, name: String, base: LayerState }
+struct LayerInfo {
+    id: String,
+    name: String,
+    path: PathBuf,
+    base: LayerState,
+    source_size: [u32; 2],
+    texture: Option<egui::TextureHandle>,
+    load_error: Option<String>,
+}
 
 pub struct TimelineEditor {
     root: PathBuf,
@@ -54,7 +63,24 @@ impl TimelineEditor {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let has_chinese_font = configure_chinese_font(&cc.egui_ctx);
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let layers = read_layers(&root.join("config").join("layers.txt"));
+        let mut layers = read_layers(&root, &root.join("config").join("layers.txt"));
+        let mut loaded = 0usize;
+        let mut image_errors = Vec::new();
+        for layer in &mut layers {
+            match load_preview_rgba(&layer.path, 1600, 900) {
+                Ok((width, height, pixels)) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width as usize, height as usize], &pixels);
+                    layer.texture = Some(cc.egui_ctx.load_texture(
+                        layer.name.clone(), image, egui::TextureOptions::LINEAR));
+                    loaded += 1;
+                }
+                Err(error) => {
+                    layer.load_error = Some(error.clone());
+                    image_errors.push(format!("{}：{}", layer.name, error));
+                }
+            }
+        }
         let path = root.join("config").join("animation.json");
         let doc = fs::read_to_string(path).ok()
             .and_then(|s| AnimationDocument::from_json(&s).ok())
@@ -62,9 +88,15 @@ impl TimelineEditor {
         let mut style = (*cc.egui_ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
         cc.egui_ctx.set_style(style);
+        let mut status = if has_chinese_font {
+            format!("中文字体已加载。已载入 {loaded}/{} 个图层预览。", layers.len())
+        } else {
+            format!("未找到 Windows 中文字体。已载入 {loaded}/{} 个图层预览。", layers.len())
+        };
+        if !image_errors.is_empty() { status.push_str(&format!(" 图片读取问题：{}", image_errors.join("；"))); }
+        else if layers.is_empty() { status.push_str("请检查 config/layers.txt 是否配置了图层。"); }
         Self { root, layers, doc, proposal: None, pasted: String::new(), layer: 0,
-            frame: None, playhead: 0, playing: false, last_tick: Instant::now(),
-            status: if has_chinese_font { "中文字体已加载。时间轴已就绪。".into() } else { "未找到 Windows 中文字体，界面可能显示方框。".into() } }
+            frame: None, playhead: 0, playing: false, last_tick: Instant::now(), status }
     }
 
     fn selected_id(&self) -> Option<String> { self.layers.get(self.layer).map(|l| l.id.clone()) }
@@ -161,6 +193,67 @@ impl TimelineEditor {
         self.status = "任务已复制。请自行打开任意 AI，将内容粘贴给它；本软件不会连接 AI。".into();
     }
 
+
+    fn draw_preview(&self, ui: &mut egui::Ui) {
+        let preview_doc = self.proposal.as_ref().unwrap_or(&self.doc);
+        let width = ui.available_width().max(240.0).min(900.0);
+        let height = width * 9.0 / 16.0;
+        let (canvas, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let painter = ui.painter_at(canvas);
+        painter.rect_filled(canvas, 3.0, egui::Color32::from_rgb(28, 31, 38));
+        painter.rect_stroke(canvas, 3.0,
+            egui::Stroke::new(1.0, egui::Color32::from_gray(95)),
+            egui::StrokeKind::Inside);
+
+        let scale_x = canvas.width() / 1920.0;
+        let scale_y = canvas.height() / 1080.0;
+        let time = self.playhead.min(preview_doc.duration_ms);
+        for (index, layer) in self.layers.iter().enumerate() {
+            let Some(texture) = layer.texture.as_ref() else { continue };
+            let state = preview_doc.evaluate_layer(&layer.id, time, layer.base);
+            if !state.visible || state.opacity <= 0.0 { continue; }
+
+            let (size, center, uv) = if index == 0 {
+                let source_aspect = layer.source_size[0].max(1) as f32
+                    / layer.source_size[1].max(1) as f32;
+                let canvas_aspect = 1920.0 / 1080.0;
+                let uv = if source_aspect > canvas_aspect {
+                    let visible = canvas_aspect / source_aspect;
+                    let left = (1.0 - visible) * 0.5;
+                    egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(left + visible, 1.0))
+                } else {
+                    let visible = source_aspect / canvas_aspect;
+                    let top = (1.0 - visible) * 0.5;
+                    egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, top + visible))
+                };
+                (canvas.size() * state.scale,
+                    canvas.center() + egui::vec2(state.x * scale_x, state.y * scale_y), uv)
+            } else {
+                let source_width = layer.source_size[0] as f32;
+                let source_height = layer.source_size[1] as f32;
+                (egui::vec2(source_width * scale_x, source_height * scale_y) * state.scale,
+                    canvas.min + egui::vec2(
+                        (state.x + source_width * 0.5) * scale_x,
+                        (state.y + source_height * 0.5) * scale_y),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)))
+            };
+            draw_rotated_texture(&painter, texture, center, size,
+                state.rotation_deg.to_radians(), state.opacity, uv);
+        }
+
+        if self.layers.iter().all(|layer| layer.texture.is_none()) {
+            painter.text(canvas.center(), egui::Align2::CENTER_CENTER,
+                "没有可预览的图层图片\n请检查 config/layers.txt 和图片路径",
+                egui::FontId::proportional(18.0), egui::Color32::LIGHT_RED);
+        }
+        let label = if self.proposal.is_some() {
+            format!("候选方案预览 · {} ms", time)
+        } else {
+            format!("当前动画预览 · {} ms", time)
+        };
+        ui.label(label);
+    }
+
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("时间轴");
         ui.horizontal(|ui| {
@@ -198,6 +291,40 @@ impl TimelineEditor {
             ui.separator();
         }
     }
+}
+
+
+fn draw_rotated_texture(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    center: egui::Pos2,
+    size: egui::Vec2,
+    angle: f32,
+    opacity: f32,
+    uv: egui::Rect,
+) {
+    if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0.0 || size.y <= 0.0
+        || !angle.is_finite() { return; }
+    let half = size * 0.5;
+    let (sin, cos) = angle.sin_cos();
+    let rotate = |point: egui::Vec2| egui::vec2(
+        point.x * cos - point.y * sin, point.x * sin + point.y * cos);
+    let positions = [
+        center + rotate(egui::vec2(-half.x, -half.y)),
+        center + rotate(egui::vec2(half.x, -half.y)),
+        center + rotate(egui::vec2(half.x, half.y)),
+        center + rotate(egui::vec2(-half.x, half.y)),
+    ];
+    let uvs = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
+    let tint = egui::Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0) as u8);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for index in 0..4 {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: positions[index], uv: uvs[index], color: tint,
+        });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 impl eframe::App for TimelineEditor {
@@ -269,10 +396,14 @@ impl eframe::App for TimelineEditor {
             } else { ui.label("在时间轴上选择一个关键帧。"); }
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("画面预览");
+            self.draw_preview(ui);
+            ui.separator();
             self.timeline_ui(ui);
             ui.separator();
             ui.heading("外部 AI 协作（不调用 API）");
-            ui.label("复制任务后自行使用 AI。把 AI 返回的 JSON 粘贴到下方；当前版本先做结构校验和方案摘要，画面级预览将在后续接入。");
+            ui.label("复制任务后自行使用 AI。候选 JSON 通过结构校验后，会先显示在上方画布；接受后才替换正式动画。");
             ui.horizontal(|ui| {
                 if ui.button("校验方案").clicked() { let s = self.pasted.clone(); self.accept_text(&s); }
                 if ui.button("导入文件").clicked() { self.import_file(); }
@@ -293,12 +424,13 @@ impl eframe::App for TimelineEditor {
                     });
                 });
             }
+            });
         });
         egui::TopBottomPanel::bottom("timeline-status").show(ctx, |ui| { ui.label(&self.status); });
     }
 }
 
-fn read_layers(path: &Path) -> Vec<LayerInfo> {
+fn read_layers(root: &Path, path: &Path) -> Vec<LayerInfo> {
     let Ok(text) = fs::read_to_string(path) else { return vec![] };
     text.lines().filter_map(|line| {
         let line = line.trim();
@@ -307,14 +439,18 @@ fn read_layers(path: &Path) -> Vec<LayerInfo> {
         if f.len() < 5 { return None; }
         let key = f[0].replace(char::from(92), "/").to_lowercase();
         let id = format!("layer_{:016x}", stable_hash(key.as_bytes()));
-        let name = Path::new(f[0]).file_name().and_then(|s| s.to_str()).unwrap_or("图片图层").to_string();
+        let source = Path::new(f[0]);
+        let source = if source.is_absolute() { source.to_path_buf() } else { root.join(source) };
+        let name = source.file_name().and_then(|s| s.to_str()).unwrap_or("图片图层").to_string();
+        let source_size = image::image_dimensions(&source).unwrap_or((0, 0));
         let base = LayerState {
             x: f[1].parse().unwrap_or(0.0), y: f[2].parse().unwrap_or(0.0),
             opacity: f[3].parse::<u8>().unwrap_or(255) as f32 / 255.0,
             visible: matches!(f[4].to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
             scale: f.get(5).and_then(|s| s.parse().ok()).unwrap_or(1.0), rotation_deg: 0.0,
         };
-        Some(LayerInfo { id, name, base })
+        Some(LayerInfo { id, name, path: source, base,
+            source_size: [source_size.0, source_size.1], texture: None, load_error: None })
     }).collect()
 }
 
@@ -326,7 +462,7 @@ fn stable_hash(bytes: &[u8]) -> u64 {
 
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([960.0, 640.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1440.0, 1000.0]).with_min_inner_size([1100.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native("RustWallpaper - 时间轴与 AI 协作", options,
