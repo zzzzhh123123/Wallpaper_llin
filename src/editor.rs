@@ -572,30 +572,45 @@ impl eframe::App for WallpaperEditor {
 
                 let mut remove = None;
                 for index in 0..self.layers.len() {
-                    let selected = self.selected == Some(index);
-                    ui.horizontal(|ui| {
-                        let visible = &mut self.layers[index].visible;
-                        ui.checkbox(visible, "显示");
-                        let name = self.layers[index]
-                            .source
-                            .file_name()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or("图片图层")
-                            .to_string();
-                        if ui.selectable_label(selected, name).clicked() {
-                            self.selected = Some(index);
-                        }
-                        if ui.small_button("↑").clicked() && index > 0 {
-                            self.layers.swap(index, index - 1);
-                            self.selected = Some(index - 1);
-                        }
-                        if ui.small_button("↓").clicked() && index + 1 < self.layers.len() {
-                            self.layers.swap(index, index + 1);
-                            self.selected = Some(index + 1);
-                        }
-                        if ui.small_button("×").clicked() {
-                            remove = Some(index);
-                        }
+                    // Give every row and every checkbox an explicit stable ID.
+                    // This prevents egui's auto-ID generation from ever
+                    // associating two identically labelled "显示" controls.
+                    ui.push_id(("layer-row", index), |ui| {
+                        ui.horizontal(|ui| {
+                            let name = self.layers[index]
+                                .source
+                                .file_name()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or("图片图层")
+                                .to_string();
+                            let visible = &mut self.layers[index].visible;
+                            let changed = ui.push_id("visibility-toggle", |ui| {
+                                ui.checkbox(visible, "显示")
+                            }).inner.changed();
+                            if changed {
+                                self.status = format!(
+                                    "图层「{}」现在{}。",
+                                    name,
+                                    if self.layers[index].visible { "显示" } else { "隐藏" }
+                                );
+                            }
+
+                            let selected = self.selected == Some(index);
+                            if ui.selectable_label(selected, format!("{}：{}", index + 1, name)).clicked() {
+                                self.selected = Some(index);
+                            }
+                            if ui.small_button("↑").clicked() && index > 0 {
+                                self.layers.swap(index, index - 1);
+                                self.selected = Some(index - 1);
+                            }
+                            if ui.small_button("↓").clicked() && index + 1 < self.layers.len() {
+                                self.layers.swap(index, index + 1);
+                                self.selected = Some(index + 1);
+                            }
+                            if ui.small_button("×").clicked() {
+                                remove = Some(index);
+                            }
+                        });
                     });
                 }
                 if let Some(index) = remove {
@@ -631,7 +646,16 @@ impl eframe::App for WallpaperEditor {
                             .and_then(|value| value.to_str())
                             .unwrap_or("图片图层"),
                     );
-                    ui.checkbox(&mut layer.visible, "显示图层");
+                    ui.push_id(("selected-layer-visibility", index), |ui| {
+                        let changed = ui.checkbox(&mut layer.visible, "显示此图层").changed();
+                        if changed {
+                            self.status = format!(
+                                "图层「{}」现在{}。",
+                                layer.source.file_name().and_then(|value| value.to_str()).unwrap_or("图片图层"),
+                                if layer.visible { "显示" } else { "隐藏" }
+                            );
+                        }
+                    });
                     ui.label("位置坐标（可拖动滑块，也可输入数值）");
                     ui.add(egui::Slider::new(&mut layer.x, -1920..=3840).text("位置 X"));
                     ui.add(egui::DragValue::new(&mut layer.x).speed(1).prefix("X："));
