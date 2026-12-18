@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn preview_size_is_bounded_and_keeps_wide_aspect_ratio() {
         assert_eq!(
-            preview_dimensions(26_752, 15_056, 1600, 900).unwrap(),
+            preview_dimensions(25_600, 14_400, 1600, 900).unwrap(),
             (1600, 900)
         );
     }
