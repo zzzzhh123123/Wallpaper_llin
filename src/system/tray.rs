@@ -23,7 +23,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IDI_APPLICATION,
-                LoadIconW, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage,
+                LoadIconW, MF_SEPARATOR, MF_STRING, PostMessageW,
                 SetForegroundWindow, ShowWindow, TrackPopupMenu, TPM_RIGHTBUTTON,
                 TPM_RETURNCMD, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_NULL,
                 WM_RBUTTONUP, SW_HIDE, SW_SHOW,
@@ -90,15 +90,14 @@ pub fn remove(hwnd: HWND) {
 
 unsafe fn open_editor() {
     unsafe {
-        if let Some(child) = EDITOR_PROCESS.as_mut() {
-            match child.try_wait() {
-                Ok(None) => {
-                    eprintln!("编辑器已经打开。");
-                    return;
-                }
-                Ok(Some(_)) | Err(_) => EDITOR_PROCESS = None,
-            }
+        let editor_is_running = EDITOR_PROCESS
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if editor_is_running {
+            eprintln!("编辑器已经打开。");
+            return;
         }
+        EDITOR_PROCESS = None;
 
         match std::env::current_exe() {
             Ok(executable) => match Command::new(executable).arg("--editor").spawn() {
