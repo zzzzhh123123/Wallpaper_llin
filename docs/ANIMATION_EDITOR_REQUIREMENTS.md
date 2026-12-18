@@ -27,7 +27,7 @@ Each layer can have independent keyframes for:
 |---|---|
 | X / Y | Layer position on the 1920 × 1080 reference canvas |
 | Scale | Uniform layer scale |
-| Opacity | Alpha from 0 to 255 |
+| Opacity | Normalized alpha from 0.0 to 1.0 (the UI may display a percentage) |
 | Visibility | Discrete visible/hidden state |
 | Rotation | Planned after the renderer supports per-layer transforms |
 
@@ -53,6 +53,12 @@ The UI should make it clear which properties are animated and which remain const
 - Evaluate tracks deterministically at any requested time, including scrubbing backward.
 - Decode and upload each source layer once. Apply animated position, scale, opacity, and visibility in the GPU renderer. Do not decode full-resolution source files or recompose the entire scene on every frame.
 - The editor preview and desktop player must share the same animation evaluator and data format.
+
+## Current animation data model
+
+The first engine milestone defines a versioned JSON document with a duration, FPS, loop mode, per-layer tracks, and timestamped keyframes. Each keyframe can independently set X, Y, scale, opacity, rotation, and visibility; omitted properties remain unchanged. Supported interpolation modes are linear, step, and ease-in-out. The evaluator is independent of egui and D3D11 so both the editor preview and desktop player can call the same code.
+
+The current schema uses stable string layer IDs. Connecting those IDs to the editor's persisted layer records is part of the next integration step; the timeline UI and GPU playback are not yet implemented.
 
 ## Delivery order
 
