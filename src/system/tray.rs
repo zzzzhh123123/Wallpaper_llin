@@ -138,7 +138,7 @@ unsafe fn show_menu(hwnd: HWND) {
             None,
         );
         let _ = DestroyMenu(menu);
-        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
 
         match selected.0 as usize {
             CMD_TOGGLE_PLAYBACK => {
@@ -154,7 +154,7 @@ unsafe fn show_menu(hwnd: HWND) {
                 // WM_CLOSE is handled by the renderer window procedure; WM_DESTROY
                 // then removes this icon and terminates the message loop.
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                    hwnd,
+                    Some(hwnd),
                     windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
                     WPARAM(0),
                     LPARAM(0),
