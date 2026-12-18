@@ -1,5 +1,3 @@
-pub(crate) mod image_preview;
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -51,7 +49,7 @@ impl EditorLayer {
         // a full-resolution RGBA allocation just to display a small preview.
         // The original file remains untouched and is used by the wallpaper renderer.
         let (width, height, pixels) =
-            image_preview::load_preview_rgba(&self.source, 1600, 900)?;
+            crate::image_decode::load_preview_rgba(&self.source, 1600, 900)?;
         let size = [width as usize, height as usize];
         let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
         self.texture = Some(ctx.load_texture(
