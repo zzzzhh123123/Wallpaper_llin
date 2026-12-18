@@ -259,7 +259,7 @@ impl WallpaperEditor {
         Ok(())
     }
 
-    fn apply_to_desktop(&mut self) {
+    fn apply_to_desktop(&mut self, ctx: &egui::Context) {
         if let Err(error) = self.save() {
             self.status = error;
             return;
@@ -291,6 +291,9 @@ impl WallpaperEditor {
             Ok(executable) => match Command::new(executable).spawn() {
                 Ok(process) => {
                     self.wallpaper_process = Some(process);
+                    // Bring the editor back to the foreground after the
+                    // renderer attaches its child window to the desktop host.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.status = "已重新应用桌面壁纸；编辑器保持打开。".to_string();
                 }
                 Err(error) => self.status = format!("配置已保存，但启动壁纸失败：{error}"),
@@ -556,7 +559,7 @@ impl eframe::App for WallpaperEditor {
                     };
                 }
                 if ui.button("应用到桌面").clicked() {
-                    self.apply_to_desktop();
+                    self.apply_to_desktop(ctx);
                 }
             });
         });
