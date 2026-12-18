@@ -64,6 +64,85 @@ impl EditorLayer {
     }
 }
 
+
+/// Snap a moving layer's edges to the edges of other visible layers.
+/// Coordinates and threshold are in the 1920x1080 design space.
+fn snap_layer_position(
+    layers: &[EditorLayer],
+    moving_index: usize,
+    proposed_x: i64,
+    proposed_y: i64,
+) -> (i64, i64, bool) {
+    const SNAP_DISTANCE: f32 = 12.0;
+
+    let moving = &layers[moving_index];
+    let moving_width = moving.source_size[0] as f32 * moving.scale;
+    let moving_height = moving.source_size[1] as f32 * moving.scale;
+    let mut snapped_x = proposed_x as f32;
+    let mut snapped_y = proposed_y as f32;
+    let mut best_x = SNAP_DISTANCE;
+    let mut best_y = SNAP_DISTANCE;
+
+    for (index, other) in layers.iter().enumerate() {
+        if index == moving_index || !other.visible {
+            continue;
+        }
+
+        let other_x = other.x as f32;
+        let other_y = other.y as f32;
+        let other_width = other.source_size[0] as f32 * other.scale;
+        let other_height = other.source_size[1] as f32 * other.scale;
+
+        let x_candidates = [
+            other_x,
+            other_x + other_width,
+            other_x - moving_width,
+            other_x + other_width - moving_width,
+        ];
+        for candidate in x_candidates {
+            let distance = (candidate - snapped_x).abs();
+            if distance < best_x {
+                best_x = distance;
+                snapped_x = candidate;
+            }
+        }
+
+        let y_candidates = [
+            other_y,
+            other_y + other_height,
+            other_y - moving_height,
+            other_y + other_height - moving_height,
+        ];
+        for candidate in y_candidates {
+            let distance = (candidate - snapped_y).abs();
+            if distance < best_y {
+                best_y = distance;
+                snapped_y = candidate;
+            }
+        }
+    }
+
+    (
+        snapped_x.round() as i64,
+        snapped_y.round() as i64,
+        best_x < SNAP_DISTANCE || best_y < SNAP_DISTANCE,
+    )
+}
+
+fn background_uv(source_size: [u32; 2], target_size: Vec2) -> Rect {
+    let source_aspect = source_size[0] as f32 / source_size[1].max(1) as f32;
+    let target_aspect = target_size.x / target_size.y.max(1.0);
+    if source_aspect > target_aspect {
+        let visible_width = (target_aspect / source_aspect).clamp(0.0, 1.0);
+        let left = (1.0 - visible_width) * 0.5;
+        Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(left + visible_width, 1.0))
+    } else {
+        let visible_height = (source_aspect / target_aspect).clamp(0.0, 1.0);
+        let top = (1.0 - visible_height) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, top + visible_height))
+    }
+}
+
 pub struct WallpaperEditor {
     project_root: PathBuf,
     layers: Vec<EditorLayer>,
@@ -250,24 +329,33 @@ impl WallpaperEditor {
             return;
         }
 
-        // Do not launch a second renderer when the current wallpaper process
-        // is still alive. Keep the editor open so the user can continue editing.
-        let wallpaper_is_running = self
-            .wallpaper_process
-            .as_mut()
-            .is_some_and(|process| matches!(process.try_wait(), Ok(None)));
-
-        if wallpaper_is_running {
-            self.status = "壁纸已在运行，配置已保存；编辑器保持打开。".to_string();
-            return;
+        // Restart only the renderer process created by this editor so newly
+        // saved visibility, positions, scales and layer order take effect.
+        // The editor itself is never closed by this action.
+        if let Some(mut process) = self.wallpaper_process.take() {
+            match process.try_wait() {
+                Ok(None) => {
+                    if let Err(error) = process.kill() {
+                        self.status = format!("配置已保存，但无法重启旧壁纸进程：{error}");
+                        self.wallpaper_process = Some(process);
+                        return;
+                    }
+                    let _ = process.wait();
+                }
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    self.status = format!("检查旧壁纸进程失败：{error}");
+                    self.wallpaper_process = Some(process);
+                    return;
+                }
+            }
         }
-        self.wallpaper_process = None;
 
         match std::env::current_exe() {
             Ok(executable) => match Command::new(executable).spawn() {
                 Ok(process) => {
                     self.wallpaper_process = Some(process);
-                    self.status = "已启动桌面壁纸。编辑器保持打开；系统托盘入口将在后续版本接入。".to_string();
+                    self.status = "已重新应用桌面壁纸；编辑器保持打开。".to_string();
                 }
                 Err(error) => self.status = format!("配置已保存，但启动壁纸失败：{error}"),
             },
@@ -301,7 +389,21 @@ impl WallpaperEditor {
                 continue;
             }
 
-            let is_background = self.layers[..index].iter().all(|item| !item.visible);
+            // The first manifest entry is the designated background layer.
+            // Hiding it must not promote another image to full-screen background.
+            let is_background = index == 0;
+            let other_bounds: Vec<(usize, f32, f32, f32, f32, bool)> = self.layers
+                .iter()
+                .enumerate()
+                .map(|(other_index, item)| (
+                    other_index,
+                    item.x as f32,
+                    item.y as f32,
+                    item.source_size[0] as f32 * item.scale,
+                    item.source_size[1] as f32 * item.scale,
+                    item.visible,
+                ))
+                .collect();
             let layer = &mut self.layers[index];
             let image_size = if is_background {
                 scene_size
@@ -341,10 +443,40 @@ impl WallpaperEditor {
                 {
                     if dragged_index == index {
                         image_pos = pointer - offset;
-                        layer.x = ((image_pos.x - origin.x) / scale).round() as i64;
-                        layer.y = ((image_pos.y - origin.y) / scale).round() as i64;
-                        // Rebuild the rectangle immediately so the preview
-                        // follows the pointer in this same frame.
+                        let proposed_x = ((image_pos.x - origin.x) / scale).round() as i64;
+                        let proposed_y = ((image_pos.y - origin.y) / scale).round() as i64;
+
+                        // Calculate edge snapping against a snapshot of the other
+                        // visible layers, avoiding overlapping mutable borrows.
+                        let moving_width = layer.source_size[0] as f32 * layer.scale;
+                        let moving_height = layer.source_size[1] as f32 * layer.scale;
+                        let mut snap_x = proposed_x as f32;
+                        let mut snap_y = proposed_y as f32;
+                        let mut best_x = 12.0_f32;
+                        let mut best_y = 12.0_f32;
+                        for (other_index, other_x, other_y, other_w, other_h, visible) in &other_bounds {
+                            if *other_index == index || !visible { continue; }
+                            for candidate in [
+                                *other_x,
+                                *other_x + *other_w,
+                                *other_x - moving_width,
+                                *other_x + *other_w - moving_width,
+                            ] {
+                                let distance = (candidate - snap_x).abs();
+                                if distance < best_x { best_x = distance; snap_x = candidate; }
+                            }
+                            for candidate in [
+                                *other_y,
+                                *other_y + *other_h,
+                                *other_y - moving_height,
+                                *other_y + *other_h - moving_height,
+                            ] {
+                                let distance = (candidate - snap_y).abs();
+                                if distance < best_y { best_y = distance; snap_y = candidate; }
+                            }
+                        }
+                        layer.x = if best_x < 12.0 { snap_x.round() as i64 } else { proposed_x };
+                        layer.y = if best_y < 12.0 { snap_y.round() as i64 } else { proposed_y };
                         image_pos = origin + Vec2::new(
                             layer.x as f32 * scale,
                             layer.y as f32 * scale,
@@ -358,10 +490,15 @@ impl WallpaperEditor {
             }
 
             if let Some(texture) = &layer.texture {
+                let uv = if is_background {
+                    background_uv(layer.source_size, scene_size)
+                } else {
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+                };
                 painter.image(
                     texture.id(),
                     image_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    uv,
                     Color32::from_white_alpha(layer.opacity),
                 );
             }
@@ -397,13 +534,13 @@ impl WallpaperEditor {
         // Draw the grid after the image layers so it remains visible above
         // the full-screen background texture.
         if self.show_grid {
-            let grid_color = Color32::from_white_alpha(105);
+            let grid_color = Color32::from_rgba_unmultiplied(255, 255, 255, 175);
             for i in 1..4 {
                 let x = scene_rect.left() + scene_rect.width() * i as f32 / 4.0;
                 let y = scene_rect.top() + scene_rect.height() * i as f32 / 4.0;
                 painter.line_segment(
                     [Pos2::new(x, scene_rect.top()), Pos2::new(x, scene_rect.bottom())],
-                    Stroke::new(1.25_f32, grid_color),
+                    Stroke::new(1.5_f32, grid_color),
                 );
                 painter.line_segment(
                     [Pos2::new(scene_rect.left(), y), Pos2::new(scene_rect.right(), y)],
@@ -515,6 +652,7 @@ impl eframe::App for WallpaperEditor {
                 }
                 ui.separator();
                 ui.label("列表越靠下，图层越靠前。");
+                ui.label("每行复选框独立控制该图层显示/隐藏。");
             });
 
         egui::SidePanel::right("properties")
@@ -533,8 +671,11 @@ impl eframe::App for WallpaperEditor {
                             .unwrap_or("图片图层"),
                     );
                     ui.checkbox(&mut layer.visible, "显示图层");
+                    ui.label("位置坐标（可拖动滑块，也可输入数值）");
                     ui.add(egui::Slider::new(&mut layer.x, -1920..=3840).text("位置 X"));
+                    ui.add(egui::DragValue::new(&mut layer.x).speed(1).prefix("X："));
                     ui.add(egui::Slider::new(&mut layer.y, -1080..=2160).text("位置 Y"));
+                    ui.add(egui::DragValue::new(&mut layer.y).speed(1).prefix("Y："));
                     ui.add(
                         egui::Slider::new(&mut layer.scale, 0.02..=8.0)
                             .text("大小")
