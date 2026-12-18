@@ -181,6 +181,9 @@ impl AnimationDocument {
 
     /// Convert elapsed wall-clock time into a timeline position.
     pub fn timeline_time(&self, elapsed_ms: u64) -> u64 {
+        if self.duration_ms == 0 {
+            return 0;
+        }
         match self.loop_mode {
             LoopMode::Once => elapsed_ms.min(self.duration_ms),
             LoopMode::Loop => elapsed_ms % self.duration_ms,
@@ -201,6 +204,18 @@ impl AnimationDocument {
 
     pub fn track(&self, layer_id: &str) -> Option<&LayerTrack> {
         self.tracks.iter().find(|track| track.layer_id == layer_id)
+    }
+
+    /// Evaluate a layer using this document's loop mode and elapsed playback time.
+    pub fn evaluate_layer(
+        &self,
+        layer_id: &str,
+        elapsed_ms: u64,
+        base: LayerState,
+    ) -> LayerState {
+        let timeline_time = self.timeline_time(elapsed_ms);
+        self.track(layer_id)
+            .map_or(base, |track| evaluate_track(track, timeline_time, base))
     }
 }
 
@@ -272,8 +287,8 @@ fn sample_float(
             );
         }
 
-        // Before the first keyed value, hold that first value.
-        return current_value;
+        // Before the first keyframe, preserve the unanimated base property.
+        return base;
     }
 
     previous.map_or(base, |(_, value)| value)
