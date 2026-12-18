@@ -401,7 +401,7 @@ impl WallpaperEditor {
                             }
 
                             let vertical_overlap =
-                                proposed_y as f32 < *other_y + *other_h
+                                (proposed_y as f32) < *other_y + *other_h
                                 && proposed_y as f32 + moving_height > *other_y;
                             if vertical_overlap {
                                 for candidate in [
@@ -419,7 +419,7 @@ impl WallpaperEditor {
                             }
 
                             let horizontal_overlap =
-                                proposed_x as f32 < *other_x + *other_w
+                                (proposed_x as f32) < *other_x + *other_w
                                 && proposed_x as f32 + moving_width > *other_x;
                             if horizontal_overlap {
                                 for candidate in [
