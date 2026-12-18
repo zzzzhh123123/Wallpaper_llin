@@ -257,6 +257,12 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == crate::system::tray::CALLBACK_MESSAGE {
+        if let Some(result) = crate::system::tray::handle_message(hwnd, lparam) {
+            return result;
+        }
+    }
+
     match message {
         WM_SIZE => {
             unsafe {
@@ -277,6 +283,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             unsafe {
+                crate::system::tray::remove(hwnd);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -492,6 +499,7 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_HEIGHT = image_height;
 
         crate::system::desktop::attach_to_desktop(hwnd, screen_width, screen_height)?;
+        crate::system::tray::install(hwnd)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
 
