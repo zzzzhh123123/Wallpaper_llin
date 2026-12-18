@@ -24,41 +24,7 @@ pub enum LoopMode {
     Loop,
     /// Play forward, then backward, repeatedly.
     PingPong,
-    #[test]
-    fn document_evaluates_layer_using_looped_timeline() {
-        let document = AnimationDocument {
-            duration_ms: 1_000,
-            tracks: vec![LayerTrack {
-                layer_id: "character".to_string(),
-                keyframes: vec![
-                    keyframe(0, Some(0.0), Interpolation::Linear),
-                    keyframe(1_000, Some(100.0), Interpolation::Linear),
-                ],
-            }],
-            ..Default::default()
-        };
-        let state = document.evaluate_layer("character", 1_500, LayerState::default());
-        assert_eq!(state.x, 50.0);
-    }
 
-    #[test]
-    fn properties_keep_base_values_before_their_first_keyframe() {
-        let track = LayerTrack {
-            layer_id: "character".to_string(),
-            keyframes: vec![keyframe(100, Some(80.0), Interpolation::Linear)],
-        };
-        let base = LayerState { x: 12.0, ..Default::default() };
-        assert_eq!(evaluate_track(&track, 50, base).x, 12.0);
-        assert_eq!(evaluate_track(&track, 100, base).x, 80.0);
-    }
-
-    #[test]
-    fn zero_duration_timeline_is_safe_even_before_validation() {
-        let document = AnimationDocument { duration_ms: 0, ..Default::default() };
-        assert_eq!(document.timeline_time(500), 0);
-    }
-
-}
 
 /// How a keyframe transitions toward the next keyframe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -511,4 +477,39 @@ mod tests {
         };
         assert!(invalid.validate().is_err());
     }
+
+    #[test]
+    fn document_evaluates_layer_using_looped_timeline() {
+        let document = AnimationDocument {
+            duration_ms: 1_000,
+            tracks: vec![LayerTrack {
+                layer_id: "character".to_string(),
+                keyframes: vec![
+                    keyframe(0, Some(0.0), Interpolation::Linear),
+                    keyframe(1_000, Some(100.0), Interpolation::Linear),
+                ],
+            }],
+            ..Default::default()
+        };
+        let state = document.evaluate_layer("character", 1_500, LayerState::default());
+        assert_eq!(state.x, 50.0);
+    }
+
+    #[test]
+    fn properties_keep_base_values_before_their_first_keyframe() {
+        let track = LayerTrack {
+            layer_id: "character".to_string(),
+            keyframes: vec![keyframe(100, Some(80.0), Interpolation::Linear)],
+        };
+        let base = LayerState { x: 12.0, ..Default::default() };
+        assert_eq!(evaluate_track(&track, 50, base).x, 12.0);
+        assert_eq!(evaluate_track(&track, 100, base).x, 80.0);
+    }
+
+    #[test]
+    fn zero_duration_timeline_is_safe_even_before_validation() {
+        let document = AnimationDocument { duration_ms: 0, ..Default::default() };
+        assert_eq!(document.timeline_time(500), 0);
+    }
+
 }
