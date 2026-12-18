@@ -164,7 +164,7 @@ impl ImageScene {
         width: u32,
         height: u32,
     ) -> ImageResult<RgbaImage> {
-        let (_, _, pixels) = crate::editor::image_preview::load_scaled_rgba(path, width, height)
+        let (_, _, pixels) = crate::image_decode::load_scaled_rgba(path, width, height)
             .map_err(|message| {
                 ImageError::IoError(IoError::new(ErrorKind::InvalidData, message))
             })?;
