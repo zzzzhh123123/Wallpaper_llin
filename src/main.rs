@@ -1,3 +1,4 @@
+pub mod animation;
 mod editor;
 mod image_decode;
 mod renderer;
