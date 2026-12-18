@@ -57,12 +57,26 @@ fn preview_dimensions(
     Ok((width.min(max_width), height.min(max_height)))
 }
 
-/// Decode only a bounded RGBA preview. The source image is never modified.
-pub fn load_preview_rgba(
+/// Decode a source image directly to a bounded RGBA output size.
+/// WIC performs scaling before CopyPixels returns data to the application.
+pub fn load_scaled_rgba(
     path: &Path,
-    max_width: u32,
-    max_height: u32,
+    target_width: u32,
+    target_height: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    const MAX_DECODE_PIXELS: u64 = 40_000_000;
+
+    if target_width == 0 || target_height == 0 {
+        return Err("目标图片尺寸无效。".to_string());
+    }
+    let pixel_count = u64::from(target_width) * u64::from(target_height);
+    if pixel_count > MAX_DECODE_PIXELS || target_width > 16_384 || target_height > 16_384 {
+        return Err(format!(
+            "请求的图片解码尺寸过大：{} × {}；单层限制为 4000 万像素且单边不超过 16384 像素。",
+            target_width, target_height
+        ));
+    }
+
     let mut wide_path: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide_path.push(0);
 
@@ -101,20 +115,21 @@ pub fn load_preview_rgba(
     unsafe { frame.GetSize(&mut source_width, &mut source_height) }
         .map_err(|error| format!("读取图片尺寸失败：{error}"))?;
 
-    let (preview_width, preview_height) =
-        preview_dimensions(source_width, source_height, max_width, max_height)?;
+    if source_width == 0 || source_height == 0 {
+        return Err("图片源尺寸无效。".to_string());
+    }
 
     let scaler = unsafe { factory.CreateBitmapScaler() }
         .map_err(|error| format!("创建图片缩放器失败：{error}"))?;
     unsafe {
         scaler.Initialize(
             &frame,
-            preview_width,
-            preview_height,
+            target_width,
+            target_height,
             WICBitmapInterpolationModeFant,
         )
     }
-    .map_err(|error| format!("缩小图片预览失败：{error}"))?;
+    .map_err(|error| format!("缩放图片失败：{error}"))?;
 
     let converter = unsafe { factory.CreateFormatConverter() }
         .map_err(|error| format!("创建图片格式转换器失败：{error}"))?;
@@ -130,19 +145,31 @@ pub fn load_preview_rgba(
     }
     .map_err(|error| format!("转换图片像素格式失败：{error}"))?;
 
-    let stride = preview_width
+    let stride = target_width
         .checked_mul(4)
-        .ok_or_else(|| "预览图片行宽超出允许范围。".to_string())?;
+        .ok_or_else(|| "图片行宽超出允许范围。".to_string())?;
     let buffer_len = (stride as usize)
-        .checked_mul(preview_height as usize)
-        .ok_or_else(|| "预览图片缓冲区尺寸超出允许范围。".to_string())?;
+        .checked_mul(target_height as usize)
+        .ok_or_else(|| "图片缓冲区尺寸超出允许范围。".to_string())?;
 
-    // The maximum buffer at the editor's 1600 x 900 preview size is about 5.5 MiB.
     let mut pixels = vec![0_u8; buffer_len];
     unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut pixels) }
-        .map_err(|error| format!("读取缩小后的预览像素失败：{error}"))?;
+        .map_err(|error| format!("读取缩放后的图片像素失败：{error}"))?;
 
-    Ok((preview_width, preview_height, pixels))
+    Ok((target_width, target_height, pixels))
+}
+
+/// Decode only a bounded RGBA preview. The source image is never modified.
+pub fn load_preview_rgba(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (source_width, source_height) = image::image_dimensions(path)
+        .map_err(|error| format!("无法读取图片尺寸 {}：{error}", path.display()))?;
+    let (preview_width, preview_height) =
+        preview_dimensions(source_width, source_height, max_width, max_height)?;
+    load_scaled_rgba(path, preview_width, preview_height)
 }
 
 #[cfg(test)]
