@@ -212,9 +212,15 @@ impl eframe::App for TimelineEditor {
             ui.heading("关键帧属性");
             let duration_ms = self.doc.duration_ms;
             if let (Some(ti), Some(ki)) = (self.track_index(), self.frame) {
-                if let Some(frame) = self.doc.tracks.get_mut(ti).and_then(|t| t.keyframes.get_mut(ki)) {
-                    ui.add(egui::DragValue::new(&mut frame.time_ms).speed(10).prefix("时间 ms "));
-                    frame.time_ms = frame.time_ms.min(duration_ms);
+                if ti < self.doc.tracks.len() && ki < self.doc.tracks[ti].keyframes.len() {
+                    let keyframes = &mut self.doc.tracks[ti].keyframes;
+                    let min_time = if ki > 0 { keyframes[ki - 1].time_ms.saturating_add(1) } else { 0 };
+                    let max_time = if ki + 1 < keyframes.len() { keyframes[ki + 1].time_ms.saturating_sub(1) } else { duration_ms };
+                    let frame = &mut keyframes[ki];
+                    ui.add(egui::DragValue::new(&mut frame.time_ms)
+                        .range(min_time..=max_time.max(min_time))
+                        .speed(10).prefix("时间 ms "));
+                    frame.time_ms = frame.time_ms.clamp(min_time, max_time.max(min_time));
                     egui::ComboBox::from_id_salt("interpolation").selected_text(format!("{:?}", frame.interpolation)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut frame.interpolation, Interpolation::Step, "阶梯");
                         ui.selectable_value(&mut frame.interpolation, Interpolation::Linear, "线性");
