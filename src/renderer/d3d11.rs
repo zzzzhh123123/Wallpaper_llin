@@ -2,7 +2,10 @@
 
 use std::{ffi::c_void, path::Path};
 
-use crate::scene::{ImageLayer, ImageScene};
+use crate::{
+    animation_player::AnimationPlayer,
+    scene::{AnimatedScene, ImageLayer, ImageScene},
+};
 
 use windows::{
     core::{BOOL, Error, PCSTR, PCWSTR},
@@ -71,9 +74,12 @@ use windows::{
             MSG,
             SW_SHOW,
             WNDCLASSW,
+            KillTimer,
+            SetTimer,
             WM_DESTROY,
             WM_PAINT,
             WM_SIZE,
+            WM_TIMER,
             WS_OVERLAPPEDWINDOW,
         },
     },
@@ -88,6 +94,11 @@ static mut PIXEL_SHADER: Option<ID3D11PixelShader> = None;
 static mut WALLPAPER_SAMPLER: Option<ID3D11SamplerState> = None;
 static mut WALLPAPER_WIDTH: u32 = 0;
 static mut WALLPAPER_HEIGHT: u32 = 0;
+static mut ANIMATED_TEXTURE: Option<ID3D11Texture2D> = None;
+static mut ANIMATED_SCENE: Option<AnimatedScene> = None;
+static mut ANIMATION_PLAYER: Option<AnimationPlayer> = None;
+static mut ANIMATION_LAYERS: Option<Vec<ImageLayer>> = None;
+const ANIMATION_TIMER_ID: usize = 1;
 
 static mut SWAP_WIDTH: f32 = 1100.0;
 static mut SWAP_HEIGHT: f32 = 680.0;
@@ -251,6 +262,47 @@ unsafe fn render_frame(hwnd: HWND) {
     }
 }
 
+unsafe fn update_animation_frame(hwnd: HWND) {
+    unsafe {
+        let (Some(context), Some(texture), Some(scene), Some(player), Some(layers)) = (
+            RENDER_CONTEXT.as_ref(),
+            ANIMATED_TEXTURE.as_ref(),
+            ANIMATED_SCENE.as_ref(),
+            ANIMATION_PLAYER.as_ref(),
+            ANIMATION_LAYERS.as_ref(),
+        ) else {
+            return;
+        };
+
+        let states = player.states_for_layers(layers);
+        let frame = match scene.compose_frame(&states) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("动画帧合成失败：{error}");
+                return;
+            }
+        };
+
+        // 先解除像素着色器对 SRV 的绑定，再更新同一张 GPU 纹理，
+        // 避免 D3D11 同时读写同一资源产生资源冲突。
+        context.PSSetShaderResources(0, Some(&[None]));
+        context.UpdateSubresource(
+            texture,
+            0,
+            None,
+            frame.as_raw().as_ptr() as *const c_void,
+            frame.width().saturating_mul(4),
+            frame.as_raw().len().min(u32::MAX as usize) as u32,
+        );
+
+        let finished = player.is_finished();
+        render_frame(hwnd);
+        if finished {
+            let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
+        }
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -270,6 +322,10 @@ unsafe extern "system" fn window_proc(
                     render_frame(hwnd);
                 }
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == ANIMATION_TIMER_ID => {
+            unsafe { update_animation_frame(hwnd); }
             LRESULT(0)
         }
         WM_PAINT => {
@@ -416,13 +472,21 @@ pub fn run() -> windows::core::Result<()> {
             fallback
         };
 
-        let composed_image = scene.compose().map_err(|error| {
-            eprintln!("图层图片合成失败：{error}");
+        // 动画播放器与静态预览共用同一套图层缓存；源图片只解码一次。
+        let animated_scene = scene.prepare_animated().map_err(|error| {
+            eprintln!("动画图层缓存准备失败：{error}");
+            Error::from_thread()
+        })?;
+        let animation_layers = scene.layers.clone();
+        let animation_player = AnimationPlayer::load(project_root);
+        let initial_states = animation_player.states_for_layers(&animation_layers);
+        let composed_image = animated_scene.compose_frame(&initial_states).map_err(|error| {
+            eprintln!("动画首帧合成失败：{error}");
             Error::from_thread()
         })?;
         let image_width = composed_image.width();
         let image_height = composed_image.height();
-        let (wallpaper_view, _, _) = super::texture::create_rgba_texture(
+        let (animated_texture, wallpaper_view) = super::texture::create_rgba_texture_resource(
             &device,
             image_width,
             image_height,
@@ -497,6 +561,10 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_SAMPLER = Some(sampler);
         WALLPAPER_WIDTH = image_width;
         WALLPAPER_HEIGHT = image_height;
+        ANIMATED_TEXTURE = Some(animated_texture);
+        ANIMATED_SCENE = Some(animated_scene);
+        ANIMATION_PLAYER = Some(animation_player);
+        ANIMATION_LAYERS = Some(animation_layers);
 
         crate::system::desktop::attach_to_desktop(hwnd, screen_width, screen_height)?;
         if let Err(error) = crate::system::tray::install(hwnd) {
@@ -504,6 +572,13 @@ pub fn run() -> windows::core::Result<()> {
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
+        let interval_ms = ANIMATION_PLAYER
+            .as_ref()
+            .map(|player| player.frame_interval().as_millis().clamp(1, u128::from(u32::MAX)) as u32)
+            .unwrap_or(33);
+        if SetTimer(hwnd, ANIMATION_TIMER_ID, interval_ms, None) == 0 {
+            eprintln!("无法启动动画定时器，当前壁纸将保持首帧显示。");
+        }
 
         println!("GPU Desktop Wallpaper Rendering: SUCCESS");
         println!("Primary display: {} x {}", screen_width, screen_height);
@@ -534,6 +609,10 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_SAMPLER = None;
         WALLPAPER_WIDTH = 0;
         WALLPAPER_HEIGHT = 0;
+        ANIMATED_TEXTURE = None;
+        ANIMATED_SCENE = None;
+        ANIMATION_PLAYER = None;
+        ANIMATION_LAYERS = None;
 
         let _keep_device_alive = (device, factory, vertex_blob, pixel_blob);
     }
