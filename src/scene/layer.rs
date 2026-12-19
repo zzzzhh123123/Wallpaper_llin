@@ -178,8 +178,12 @@ fn rotate_rgba(source: &RgbaImage, angle: f32) -> RgbaImage {
     let (sin, cos) = angle.sin_cos();
     let width = source.width() as f32;
     let height = source.height() as f32;
-    let output_width = (width * cos.abs() + height * sin.abs()).ceil().max(1.0) as u32;
-    let output_height = (height * cos.abs() + width * sin.abs()).ceil().max(1.0) as u32;
+    let output_width = (width * cos.abs() + height * sin.abs() - 1.0e-4)
+        .ceil()
+        .max(1.0) as u32;
+    let output_height = (height * cos.abs() + width * sin.abs() - 1.0e-4)
+        .ceil()
+        .max(1.0) as u32;
 
     // A rotation must not turn a valid layer into an unbounded allocation.
     if u64::from(output_width) * u64::from(output_height) > MAX_LAYER_PIXELS {
