@@ -88,3 +88,13 @@ The final `scale` column is optional for older manifests. Coordinates use the 19
 8. Video playback, mixed media, performance tuning, and packaging
 
 Each milestone must remain independently buildable and testable.
+
+
+## Pre-rendered animation cache
+
+The timeline editor builds a disk-backed JPEG frame cache after saving. The
+desktop player validates the active cache against the saved animation and layer
+configuration, then decodes frames on a background worker with bounded
+three-frame queues. Missing or damaged cached frames fall back to real-time
+composition when the original layer images are available. Cache files are
+stored under `cache/animation` and are not subject to a total-size cap.
