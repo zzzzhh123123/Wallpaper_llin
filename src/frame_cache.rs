@@ -33,7 +33,6 @@ pub struct FrameCacheManifest {
     pub jpeg_quality: u8,
 }
 
-#[derive(Debug, Clone)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ActiveFrameCache {
     cache_key: String,
@@ -93,6 +92,7 @@ impl FrameCacheWorker {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct FrameCache {
     pub directory: PathBuf,
     pub manifest: FrameCacheManifest,
