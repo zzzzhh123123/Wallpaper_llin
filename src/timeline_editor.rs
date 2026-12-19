@@ -87,9 +87,8 @@ fn configure_chinese_font(ctx: &egui::Context) -> bool {
 }
 
 impl TimelineEditor {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, root: PathBuf) -> Self {
         let has_chinese_font = configure_chinese_font(&cc.egui_ctx);
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut layers = read_layers(&root, &root.join("config").join("layers.txt"));
         let mut loaded = 0usize;
         let mut image_errors = Vec::new();
@@ -1215,7 +1214,7 @@ fn stable_hash(bytes: &[u8]) -> u64 {
     hash
 }
 
-pub fn run() -> eframe::Result<()> {
+pub fn run(project_root: Option<PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 1000.0])
@@ -1225,6 +1224,9 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native(
         "RustWallpaper - 动画编辑器",
         options,
-        Box::new(|cc| Ok(Box::new(TimelineEditor::new(cc)))),
+        Box::new(move |cc| {
+            let root = project_root.clone().unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+            Ok(Box::new(TimelineEditor::new(cc, root)))
+        }),
     )
 }
