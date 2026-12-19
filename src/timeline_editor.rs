@@ -521,21 +521,15 @@ impl TimelineEditor {
             let layer = self.layers[index].clone();
             let mut state = states[index];
             let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-            let layer_size = || {
-                egui::vec2(
-                    layer.source_size[0] as f32 * sx,
-                    layer.source_size[1] as f32 * sy,
-                ) * state.scale
-            };
-            let layer_center = || {
-                canvas.min
-                    + egui::vec2(
-                        (state.x + layer.source_size[0] as f32 * 0.5) * sx,
-                        (state.y + layer.source_size[1] as f32 * 0.5) * sy,
-                    )
-            };
-            let mut size = layer_size();
-            let mut center = layer_center();
+            let mut size = egui::vec2(
+                layer.source_size[0] as f32 * sx,
+                layer.source_size[1] as f32 * sy,
+            ) * state.scale;
+            let mut center = canvas.min
+                + egui::vec2(
+                    (state.x + layer.source_size[0] as f32 * 0.5) * sx,
+                    (state.y + layer.source_size[1] as f32 * 0.5) * sy,
+                );
             let mut rect = egui::Rect::from_center_size(center, size);
             let is_selected = self.layer == index && self.proposal.is_none();
             if self.proposal.is_none() && state.visible {
@@ -571,8 +565,15 @@ impl TimelineEditor {
                 }
                 // Recalculate geometry from the newly updated state in this same frame.
                 // This prevents the preview from visually trailing behind the pointer.
-                size = layer_size();
-                center = layer_center();
+                size = egui::vec2(
+                    layer.source_size[0] as f32 * sx,
+                    layer.source_size[1] as f32 * sy,
+                ) * state.scale;
+                center = canvas.min
+                    + egui::vec2(
+                        (state.x + layer.source_size[0] as f32 * 0.5) * sx,
+                        (state.y + layer.source_size[1] as f32 * 0.5) * sy,
+                    );
                 rect = egui::Rect::from_center_size(center, size);
             }
             if state.visible && state.opacity > 0.0 {
