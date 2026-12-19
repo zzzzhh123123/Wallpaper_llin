@@ -76,6 +76,22 @@ pub fn create_rgba_texture(
     Ok((wallpaper_view, image_width, image_height))
 }
 
+/// 创建可由 CPU 每帧更新的场景纹理，同时保留纹理资源和 SRV。
+pub fn create_rgba_texture_resource(
+    device: &ID3D11Device,
+    image_width: u32,
+    image_height: u32,
+    pixels: &[u8],
+) -> windows::core::Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+    let (view, _, _) = create_rgba_texture(device, image_width, image_height, pixels)?;
+    // 通过 SRV 获取其底层资源，避免重复创建纹理。
+    let mut resource: Option<windows::Win32::Graphics::Direct3D11::ID3D11Resource> = None;
+    unsafe { view.GetResource(&mut resource) };
+    let resource = resource.ok_or_else(Error::from_thread)?;
+    let texture = resource.cast::<ID3D11Texture2D>()?;
+    Ok((texture, view))
+}
+
 /// 从 PNG 文件创建 D3D11 纹理及其 Shader Resource View。
 pub fn load_png_texture(
     device: &ID3D11Device,
