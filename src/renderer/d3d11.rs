@@ -610,39 +610,62 @@ pub fn run() -> windows::core::Result<()> {
             render_width, render_height, screen_width, screen_height
         );
 
-        // 从图层清单读取图片，先在 CPU 高质量缩放与合成，再上传最终 RGBA 画面。
+        // 优先加载与当前配置匹配的完整帧缓存。缓存可用时，即使原始图片丢失，
+        // 也能先启动播放；缓存缺帧时再尝试使用原始素材实时合成。
         let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let animation_player = AnimationPlayer::load(project_root);
+        let mut active_cache = crate::frame_cache::load_active_frame_cache(
+            project_root,
+            render_width,
+            render_height,
+            animation_player.document(),
+        ).ok();
+        let mut initial_cached_frame = active_cache.as_ref()
+            .and_then(|cache| crate::frame_cache::decode_frame(cache, 0).ok());
+        if initial_cached_frame.is_none() {
+            active_cache = None;
+        }
+
         let manifest_path = project_root.join("config").join("layers.txt");
-        let scene = if manifest_path.exists() {
+        let scene_result = if manifest_path.exists() {
             ImageScene::from_manifest(
-                render_width,
-                render_height,
-                &manifest_path,
-                project_root,
+                render_width, render_height, &manifest_path, project_root,
             )
-            .map_err(|message| {
-                eprintln!("{message}");
+        } else {
+            let mut fallback = ImageScene::new(render_width, render_height);
+            fallback.add_layer(ImageLayer::new(&image_path));
+            Ok(fallback)
+        };
+        let (animated_scene, animation_layers) = match scene_result {
+            Ok(scene) => match scene.prepare_animated() {
+                Ok(animated) => (Some(animated), Some(scene.layers.clone())),
+                Err(error) => {
+                    eprintln!("动画图层缓存准备失败：{error}");
+                    (None, None)
+                }
+            },
+            Err(error) => {
+                eprintln!("原始图层素材不可用：{error}");
+                (None, None)
+            }
+        };
+
+        let composed_image = if let Some(frame) = initial_cached_frame.take() {
+            println!("Using pre-rendered animation frame cache.");
+            frame
+        } else if let (Some(scene), Some(layers)) = (
+            animated_scene.as_ref(), animation_layers.as_deref(),
+        ) {
+            let states = animation_player.states_for_layers(layers);
+            scene.compose_frame(&states).map_err(|error| {
+                eprintln!("动画首帧合成失败：{error}");
                 Error::from_thread()
             })?
         } else {
-            eprintln!("未找到图层清单，回退到单图壁纸。");
-            let mut fallback = ImageScene::new(render_width, render_height);
-            fallback.add_layer(ImageLayer::new(&image_path));
-            fallback
+            eprintln!("缓存首帧不可用，且原始素材无法实时合成。");
+            return Err(Error::from_thread());
         };
-
-        // 动画播放器与静态预览共用同一套图层缓存；源图片只解码一次。
-        let animated_scene = scene.prepare_animated().map_err(|error| {
-            eprintln!("动画图层缓存准备失败：{error}");
-            Error::from_thread()
-        })?;
-        let animation_layers = scene.layers.clone();
-        let animation_player = AnimationPlayer::load(project_root);
-        let initial_states = animation_player.states_for_layers(&animation_layers);
-        let composed_image = animated_scene.compose_frame(&initial_states).map_err(|error| {
-            eprintln!("动画首帧合成失败：{error}");
-            Error::from_thread()
-        })?;
+        let cache_worker = active_cache.clone().map(FrameCacheWorker::new);
         let image_width = composed_image.width();
         let image_height = composed_image.height();
         let (animated_texture, wallpaper_view) = super::texture::create_rgba_texture_resource(
@@ -651,7 +674,7 @@ pub fn run() -> windows::core::Result<()> {
             image_height,
             composed_image.as_raw(),
         )?;
-        println!("Scene layers: {}", scene.layers.len());
+        println!("Scene layers: {}", animation_layers.as_ref().map_or(0, Vec::len));
         println!("Composed wallpaper: {} x {}", image_width, image_height);
         println!("D3D11 RGBA Scene Texture: CREATED");
 
@@ -722,9 +745,20 @@ pub fn run() -> windows::core::Result<()> {
         WALLPAPER_WIDTH = image_width;
         WALLPAPER_HEIGHT = image_height;
         ANIMATED_TEXTURE = Some(animated_texture);
-        ANIMATED_SCENE = Some(animated_scene);
+        ANIMATED_SCENE = animated_scene;
         ANIMATION_PLAYER = Some(animation_player);
-        ANIMATION_LAYERS = Some(animation_layers);
+        ANIMATION_LAYERS = animation_layers;
+        ACTIVE_FRAME_CACHE = active_cache;
+        FRAME_CACHE_WORKER = cache_worker;
+        CACHE_READY_FRAMES.clear();
+        CACHE_CURRENT_FRAME = if ACTIVE_FRAME_CACHE.is_some() {
+            Some((0, composed_image.clone()))
+        } else { None };
+        if let (Some(cache), Some(worker)) = (
+            ACTIVE_FRAME_CACHE.as_ref(), FRAME_CACHE_WORKER.as_ref(),
+        ) {
+            worker.prefetch_three(1, cache.manifest.frame_count);
+        }
 
         crate::system::desktop::attach_to_desktop(hwnd, screen_width, screen_height)?;
         if let Err(error) = crate::system::tray::install(hwnd) {
