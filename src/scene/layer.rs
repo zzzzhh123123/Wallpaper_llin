@@ -134,7 +134,7 @@ impl AnimatedScene {
                 (f64::from(state.y) * self.design_scale).round() as i64
             } else { 0 };
             let rotation = if state.rotation_deg.is_finite() {
-                state.rotation_deg.to_radians()
+                state.rotation_deg.rem_euclid(360.0).to_radians()
             } else {
                 0.0
             };
