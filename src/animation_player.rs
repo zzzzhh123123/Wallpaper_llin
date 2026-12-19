@@ -152,6 +152,31 @@ impl AnimationPlayer {
     pub fn current_state(&self, manifest_key: &str, base: LayerState) -> LayerState {
         self.state_for_manifest_key(manifest_key, self.elapsed_ms(), base)
     }
+
+    /// Evaluate all scene layers against one shared clock snapshot.
+    ///
+    /// Keeping the elapsed time identical for every layer prevents visible
+    /// drift when a renderer evaluates a scene containing many animated layers.
+    pub fn states_for_layers(
+        &self,
+        layers: &[crate::scene::ImageLayer],
+    ) -> Vec<LayerState> {
+        let elapsed_ms = self.elapsed_ms();
+        layers
+            .iter()
+            .map(|layer| {
+                let base = LayerState {
+                    x: layer.x as f32,
+                    y: layer.y as f32,
+                    scale: layer.scale,
+                    opacity: f32::from(layer.opacity) / 255.0,
+                    rotation_deg: 0.0,
+                    visible: layer.visible,
+                };
+                self.state_for_manifest_key(&layer.manifest_key, elapsed_ms, base)
+            })
+            .collect()
+    }
 }
 
 fn stable_layer_id(manifest_key: &str) -> String {
@@ -223,6 +248,57 @@ mod tests {
         };
         let state = player.state_for_manifest_key(key, 500, LayerState::default());
         assert_eq!(state.x, 60.0);
+    }
+
+    #[test]
+    fn scene_layers_are_evaluated_from_one_clock_snapshot_with_manifest_defaults() {
+        let key = "assets/character.png";
+        let id = stable_layer_id(key);
+        let document = AnimationDocument {
+            duration_ms: 1_000,
+            tracks: vec![LayerTrack {
+                layer_id: id,
+                keyframes: vec![Keyframe {
+                    time_ms: 0,
+                    interpolation: Interpolation::Linear,
+                    values: KeyframeValues {
+                        x: Some(125.0),
+                        opacity: Some(0.5),
+                        ..Default::default()
+                    },
+                }],
+            }],
+            ..Default::default()
+        };
+        let player = AnimationPlayer {
+            document,
+            started_at: Instant::now(),
+            paused_at: Some(Instant::now()),
+            paused_total: Duration::ZERO,
+        };
+        let layers = vec![
+            crate::scene::ImageLayer::new("C:/character.png")
+                .with_manifest_key(key)
+                .with_position(10, 20)
+                .with_opacity(200)
+                .with_visibility(false)
+                .with_scale(1.5),
+            crate::scene::ImageLayer::new("C:/background.png")
+                .with_manifest_key("assets/background.png")
+                .with_position(30, 40),
+        ];
+
+        let states = player.states_for_layers(&layers);
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0].x, 125.0);
+        assert_eq!(states[0].y, 20.0);
+        assert_eq!(states[0].scale, 1.5);
+        assert_eq!(states[0].opacity, 0.5);
+        assert!(!states[0].visible);
+        assert_eq!(states[1].x, 30.0);
+        assert_eq!(states[1].y, 40.0);
+        assert_eq!(states[1].opacity, 1.0);
+        assert!(states[1].visible);
     }
 
     #[test]
