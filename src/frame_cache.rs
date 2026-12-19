@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     sync::{mpsc::{self, Receiver, Sender, SyncSender, TrySendError}, Arc, Mutex},
     thread,
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use image::{codecs::jpeg::JpegEncoder, DynamicImage};
@@ -139,7 +139,12 @@ pub fn build_frame_cache_with_status(
     let root = project_root.join("cache").join("animation");
     fs::create_dir_all(&root).map_err(|e| format!("创建动画缓存目录失败：{e}"))?;
     let final_dir = root.join(&cache_key);
-    let temp_dir = root.join(format!(".tmp-{cache_key}"));
+    let build_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_dir = root.join(format!(".tmp-{cache_key}-{}-{build_id}", std::process::id()));
+    let backup_dir = root.join(format!(".old-{cache_key}-{}-{build_id}", std::process::id()));
 
     let frame_count = document
         .duration_ms
@@ -165,10 +170,6 @@ pub fn build_frame_cache_with_status(
         return Ok(FrameCache { directory: final_dir, manifest });
     }
 
-    if temp_dir.exists() {
-        fs::remove_dir_all(&temp_dir)
-            .map_err(|e| format!("清理未完成的临时缓存失败：{e}"))?;
-    }
     fs::create_dir(&temp_dir).map_err(|e| format!("创建临时缓存目录失败：{e}"))?;
 
     let result = (|| -> Result<(), String> {
@@ -199,12 +200,26 @@ pub fn build_frame_cache_with_status(
         fs::write(&manifest_path, manifest_json)
             .map_err(|e| format!("写入缓存清单失败：{e}"))?;
 
-        if final_dir.exists() {
-            fs::remove_dir_all(&final_dir)
-                .map_err(|e| format!("替换旧动画缓存失败：{e}"))?;
+        // On Windows, deleting a non-empty cache directory while another
+        // reader still has a file open can fail with ERROR_DIR_NOT_EMPTY (145).
+        // Move the previous directory aside first, publish the complete new
+        // directory, then clean up the backup on a best-effort basis.
+        let had_previous = final_dir.exists();
+        if had_previous {
+            fs::rename(&final_dir, &backup_dir)
+                .map_err(|e| format!("暂存旧动画缓存失败（可能仍被占用）：{e}"))?;
         }
-        fs::rename(&temp_dir, &final_dir)
-            .map_err(|e| format!("发布动画缓存失败：{e}"))?;
+        if let Err(error) = fs::rename(&temp_dir, &final_dir) {
+            if had_previous {
+                let _ = fs::rename(&backup_dir, &final_dir);
+            }
+            return Err(format!("发布动画缓存失败：{error}"));
+        }
+        if had_previous {
+            if let Err(error) = fs::remove_dir_all(&backup_dir) {
+                eprintln!("旧缓存暂时无法清理，已保留备份目录 {}：{error}", backup_dir.display());
+            }
+        }
         Ok(())
     })();
 
@@ -236,7 +251,11 @@ fn publish_active_cache(root: &Path, cache_key: &str, config_hash: &str) -> Resu
         config_hash: config_hash.to_string(),
     };
     let active_path = root.join("current.json");
-    let active_temp = root.join(".current.json.tmp");
+    let active_temp = root.join(format!(
+        ".current-{}-{}.json.tmp",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+    ));
     let active_bytes = serde_json::to_vec_pretty(&active)
         .map_err(|e| format!("序列化活动缓存指针失败：{e}"))?;
     fs::write(&active_temp, active_bytes)
