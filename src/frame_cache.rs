@@ -3,7 +3,8 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::mpsc::Sender,
+    sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    thread,
     time::UNIX_EPOCH,
 };
 
@@ -36,6 +37,48 @@ pub struct FrameCacheManifest {
 struct ActiveFrameCache {
     cache_key: String,
     config_hash: String,
+}
+
+pub struct FrameCacheWorker {
+    request_tx: SyncSender<u64>,
+    result_rx: Receiver<(u64, Result<image::RgbaImage, String>)>,
+}
+
+impl FrameCacheWorker {
+    /// Start a decoder thread with bounded request/result queues.
+    pub fn new(cache: FrameCache) -> Self {
+        let (request_tx, request_rx) = mpsc::sync_channel::<u64>(3);
+        let (result_tx, result_rx) = mpsc::sync_channel::<(u64, Result<image::RgbaImage, String>)>(3);
+        thread::spawn(move || {
+            while let Ok(index) = request_rx.recv() {
+                let decoded = decode_frame(&cache, index);
+                if result_tx.send((index, decoded)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { request_tx, result_rx }
+    }
+
+    /// Queue a frame without blocking the render thread.
+    pub fn request(&self, index: u64) {
+        match self.request_tx.try_send(index) {
+            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    /// Return one decoded frame if the worker has finished it.
+    pub fn try_receive(&self) -> Option<(u64, Result<image::RgbaImage, String>)> {
+        self.result_rx.try_recv().ok()
+    }
+
+    /// Keep up to three frames in flight, starting at the requested index.
+    pub fn prefetch_three(&self, first: u64, frame_count: u64) {
+        if frame_count == 0 { return; }
+        for offset in 0..3_u64 {
+            self.request((first + offset) % frame_count);
+        }
+    }
 }
 
 pub struct FrameCache {
