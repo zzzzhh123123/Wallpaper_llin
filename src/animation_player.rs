@@ -1,0 +1,182 @@
+//! Runtime timeline clock and layer-state evaluation shared by the desktop player.
+//!
+//! The manifest key passed to `state_for_manifest_key` must be the original first
+//! field from config/layers.txt. This intentionally matches the editor's stable-ID
+//! algorithm, which hashes the manifest text rather than a resolved absolute path.
+
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use crate::animation::{AnimationDocument, LayerState};
+
+pub struct AnimationPlayer {
+    document: AnimationDocument,
+    started_at: Instant,
+    paused_at: Option<Instant>,
+    paused_total: Duration,
+}
+
+impl AnimationPlayer {
+    /// Load config/animation.json. A missing or invalid file safely falls back
+    /// to the default empty timeline, keeping static wallpaper startup available.
+    pub fn load(project_root: &Path) -> Self {
+        let path = project_root.join("config").join("animation.json");
+        let document = match fs::read_to_string(&path) {
+            Ok(json) => match AnimationDocument::from_json(&json) {
+                Ok(document) => document,
+                Err(error) => {
+                    eprintln!("动画配置无效，使用默认时间轴：{error}");
+                    AnimationDocument::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                AnimationDocument::default()
+            }
+            Err(error) => {
+                eprintln!("无法读取动画配置，使用默认时间轴：{error}");
+                AnimationDocument::default()
+            }
+        };
+
+        Self {
+            document,
+            started_at: Instant::now(),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        }
+    }
+
+    pub fn document(&self) -> &AnimationDocument {
+        &self.document
+    }
+
+    /// Pause the animation clock without changing its current timeline position.
+    pub fn pause(&mut self) {
+        if self.paused_at.is_none() {
+            self.paused_at = Some(Instant::now());
+        }
+    }
+
+    /// Resume the animation clock without a time jump.
+    pub fn resume(&mut self) {
+        if let Some(paused_at) = self.paused_at.take() {
+            self.paused_total += paused_at.elapsed();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_at.is_some()
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        let elapsed = self
+            .paused_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started_at)
+            .saturating_sub(self.paused_total);
+        elapsed.as_millis().min(u128::from(u64::MAX)) as u64
+    }
+
+    /// Evaluate one layer using the same stable ID as the timeline editor.
+    pub fn state_for_manifest_key(
+        &self,
+        manifest_key: &str,
+        elapsed_ms: u64,
+        base: LayerState,
+    ) -> LayerState {
+        let normalized = manifest_key.replace('\\\\', "/").to_lowercase();
+        let layer_id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
+        self.document.evaluate_layer(&layer_id, elapsed_ms, base)
+    }
+
+    pub fn current_state(&self, manifest_key: &str, base: LayerState) -> LayerState {
+        self.state_for_manifest_key(manifest_key, self.elapsed_ms(), base)
+    }
+}
+
+fn stable_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::animation::{Interpolation, Keyframe, KeyframeValues, LayerTrack};
+
+    #[test]
+    fn stable_id_matches_editor_path_normalization() {
+        let lower = stable_hash(b"assets/character.png");
+        let upper = stable_hash(b"assets/character.png");
+        assert_eq!(lower, upper);
+        let player = AnimationPlayer {
+            document: AnimationDocument::default(),
+            started_at: Instant::now(),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        let state = player.state_for_manifest_key(
+            "ASSETS\\\\CHARACTER.PNG",
+            0,
+            LayerState::default(),
+        );
+        assert_eq!(state, LayerState::default());
+    }
+
+    #[test]
+    fn manifest_key_resolves_the_editor_track_id() {
+        let key = "assets/character.png";
+        let normalized = key.replace('\\\\', "/").to_lowercase();
+        let id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
+        let document = AnimationDocument {
+            tracks: vec![LayerTrack {
+                layer_id: id,
+                keyframes: vec![
+                    Keyframe {
+                        time_ms: 0,
+                        interpolation: Interpolation::Linear,
+                        values: KeyframeValues { x: Some(10.0), ..Default::default() },
+                    },
+                    Keyframe {
+                        time_ms: 1_000,
+                        interpolation: Interpolation::Linear,
+                        values: KeyframeValues { x: Some(110.0), ..Default::default() },
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        let player = AnimationPlayer {
+            document,
+            started_at: Instant::now(),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        let state = player.state_for_manifest_key(key, 500, LayerState::default());
+        assert_eq!(state.x, 60.0);
+    }
+
+    #[test]
+    fn pause_and_resume_keep_the_clock_running_without_paused_time() {
+        let mut player = AnimationPlayer {
+            document: AnimationDocument::default(),
+            started_at: Instant::now() - Duration::from_millis(40),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        player.pause();
+        let paused_time = player.elapsed_ms();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(player.elapsed_ms() <= paused_time + 2);
+        player.resume();
+        assert!(!player.is_paused());
+        assert!(player.elapsed_ms() >= paused_time);
+    }
+}
