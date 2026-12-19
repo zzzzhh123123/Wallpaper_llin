@@ -312,6 +312,13 @@ mod tests {
     }
 
     #[test]
+    fn manifest_layer_retains_the_original_key_for_animation_tracks() {
+        let layer = ImageLayer::new("C:/resolved/image.png")
+            .with_manifest_key("assets\\wallpaper\\image.png");
+        assert_eq!(layer.manifest_key, "assets\\wallpaper\\image.png");
+    }
+
+    #[test]
     fn legacy_manifest_defaults_scale_to_one() {
         let source = "assets/wallpaper/image.png|0|0|255|true";
         let fields: Vec<&str> = source.split('|').collect();
