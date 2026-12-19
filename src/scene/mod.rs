@@ -2,4 +2,4 @@
 
 pub mod layer;
 
-pub use layer::{ImageLayer, ImageScene};
+pub use layer::{AnimatedScene, ImageLayer, ImageScene};
