@@ -376,10 +376,6 @@ impl TimelineEditor {
     }
 
     fn delete_layer(&mut self, index: usize) {
-        if index == 0 {
-            self.status = "背景图层固定，不能删除。".into();
-            return;
-        }
         if index >= self.layers.len() {
             return;
         }
@@ -466,7 +462,7 @@ impl TimelineEditor {
 
     fn move_layer(&mut self, index: usize, direction: isize) {
         let target = index as isize + direction;
-        if index == 0 || target < 1 || target >= self.layers.len() as isize {
+        if index >= self.layers.len() || target < 0 || target >= self.layers.len() as isize {
             return;
         }
         self.layers.swap(index, target as usize);
@@ -552,8 +548,8 @@ impl TimelineEditor {
                 )
             };
             let rect = egui::Rect::from_center_size(center, size);
-            let is_selected = self.layer == index && self.proposal.is_none() && index != 0;
-            if index != 0 && self.proposal.is_none() && state.visible {
+            let is_selected = self.layer == index && self.proposal.is_none();
+            if self.proposal.is_none() && state.visible {
                 let response = ui.interact(
                     rect,
                     ui.make_persistent_id(("timeline-layer", &layer.id)),
@@ -862,13 +858,13 @@ impl eframe::App for TimelineEditor {
                             self.layer = i;
                             self.frame = None;
                         }
-                        if ui.add_enabled(i > 1, egui::Button::new("↑")).clicked() {
+                        if ui.add_enabled(i > 0, egui::Button::new("↑")).clicked() {
                             self.move_layer(i, -1);
                         }
-                        if ui.add_enabled(i > 0 && i + 1 < layer_count, egui::Button::new("↓")).clicked() {
+                        if ui.add_enabled(i + 1 < layer_count, egui::Button::new("↓")).clicked() {
                             self.move_layer(i, 1);
                         }
-                        if i > 0 && ui.small_button("删除").clicked() {
+                        if ui.small_button("删除").clicked() {
                             delete_requested = Some(i);
                         }
                     });
@@ -881,7 +877,7 @@ impl eframe::App for TimelineEditor {
                 self.delete_layer(index);
             }
             ui.separator();
-            ui.small("背景图层固定在首位且不可删除；前景图层可调整顺序或删除。");
+            ui.small("所有图层均可选择、排序和删除；最上层显示在最前方。");
             ui.small("删除图层只会从场景和动画中移除，原图片文件会保留。");
             ui.small("拖动画面中的图层可移动，拖动蓝色角点可缩放。");
         });
