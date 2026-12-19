@@ -290,7 +290,10 @@ unsafe fn update_animation_frame(hwnd: HWND) {
                 .saturating_mul(u64::from(cache.manifest.fps))
                 / 1_000)
                 .min(frame_count - 1);
-            worker.prefetch_three(frame_index, frame_count);
+            let next_to_prefetch = CACHE_CURRENT_FRAME.as_ref()
+                .filter(|(index, _)| *index == frame_index)
+                .map_or(frame_index, |_| (frame_index + 1) % frame_count);
+            worker.prefetch_three(next_to_prefetch, frame_count);
 
             while let Some((index, decoded)) = worker.try_receive() {
                 match decoded {
@@ -312,8 +315,10 @@ unsafe fn update_animation_frame(hwnd: HWND) {
                     CACHE_CURRENT_FRAME = Some((index, frame));
                 }
             }
-            if let Some((_, frame)) = CACHE_CURRENT_FRAME.as_ref() {
-                cached_frame = Some(frame.clone());
+            if !cache_failed {
+                if let Some((_, frame)) = CACHE_CURRENT_FRAME.as_ref() {
+                    cached_frame = Some(frame.clone());
+                }
             }
         }
 
