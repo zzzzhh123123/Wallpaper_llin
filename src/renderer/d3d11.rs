@@ -298,7 +298,7 @@ unsafe fn update_animation_frame(hwnd: HWND) {
         let finished = player.is_finished();
         render_frame(hwnd);
         if finished {
-            let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
         }
     }
 }
@@ -576,7 +576,7 @@ pub fn run() -> windows::core::Result<()> {
             .as_ref()
             .map(|player| player.frame_interval().as_millis().clamp(1, u128::from(u32::MAX)) as u32)
             .unwrap_or(33);
-        if SetTimer(hwnd, ANIMATION_TIMER_ID, interval_ms, None) == 0 {
+        if SetTimer(Some(hwnd), ANIMATION_TIMER_ID, interval_ms, None).unwrap_or(0) == 0 {
             eprintln!("无法启动动画定时器，当前壁纸将保持首帧显示。");
         }
 
