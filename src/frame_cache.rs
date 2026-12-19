@@ -22,6 +22,7 @@ const JPEG_QUALITY: u8 = 80;
 pub struct FrameCacheManifest {
     pub version: u32,
     pub cache_key: String,
+    pub config_hash: String,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -31,6 +32,12 @@ pub struct FrameCacheManifest {
 }
 
 #[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActiveFrameCache {
+    cache_key: String,
+    config_hash: String,
+}
+
 pub struct FrameCache {
     pub directory: PathBuf,
     pub manifest: FrameCacheManifest,
@@ -73,6 +80,7 @@ pub fn build_frame_cache_with_status(
     }
 
     let cache_key = make_cache_key(project_root, layers, document, width, height)?;
+    let config_hash = config_hash(project_root)?;
     let root = project_root.join("cache").join("animation");
     fs::create_dir_all(&root).map_err(|e| format!("创建动画缓存目录失败：{e}"))?;
     let final_dir = root.join(&cache_key);
@@ -88,6 +96,7 @@ pub fn build_frame_cache_with_status(
     let manifest = FrameCacheManifest {
         version: CACHE_VERSION,
         cache_key: cache_key.clone(),
+        config_hash: config_hash.clone(),
         width,
         height,
         fps: document.fps,
@@ -148,6 +157,19 @@ pub fn build_frame_cache_with_status(
         return Err(error);
     }
 
+    let active = ActiveFrameCache { cache_key: cache_key.clone(), config_hash };
+    let active_path = root.join("current.json");
+    let active_temp = root.join(".current.json.tmp");
+    let active_bytes = serde_json::to_vec_pretty(&active)
+        .map_err(|e| format!("序列化活动缓存指针失败：{e}"))?;
+    fs::write(&active_temp, active_bytes)
+        .map_err(|e| format!("写入活动缓存指针失败：{e}"))?;
+    if active_path.exists() {
+        fs::remove_file(&active_path)
+            .map_err(|e| format!("替换活动缓存指针失败：{e}"))?;
+    }
+    fs::rename(&active_temp, &active_path)
+        .map_err(|e| format!("发布活动缓存指针失败：{e}"))?;
     Ok(FrameCache { directory: final_dir, manifest })
 }
 
@@ -161,6 +183,47 @@ pub fn load_frame_cache(directory: &Path, expected_key: &str) -> Result<FrameCac
         return Err("动画帧缓存版本或校验标识不匹配。".into());
     }
     Ok(FrameCache { directory: directory.to_path_buf(), manifest })
+}
+
+
+/// Load the last fully published cache if it still matches the saved project.
+/// This intentionally does not inspect source image files, so cached playback
+/// survives when an original image is moved or deleted.
+pub fn load_active_frame_cache(
+    project_root: &Path,
+    width: u32,
+    height: u32,
+    document: &AnimationDocument,
+) -> Result<FrameCache, String> {
+    let root = project_root.join("cache").join("animation");
+    let bytes = fs::read(root.join("current.json"))
+        .map_err(|e| format!("读取活动动画缓存指针失败：{e}"))?;
+    let active: ActiveFrameCache = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("活动动画缓存指针损坏：{e}"))?;
+    let actual_config_hash = config_hash(project_root)?;
+    if active.config_hash != actual_config_hash {
+        return Err("动画或图层配置已变化，活动缓存已过期。".into());
+    }
+    let directory = root.join(&active.cache_key);
+    let cache = load_frame_cache(&directory, &active.cache_key)?;
+    if cache.manifest.config_hash != active.config_hash
+        || cache.manifest.width != width
+        || cache.manifest.height != height
+        || cache.manifest.fps != document.fps
+        || cache.manifest.duration_ms != document.duration_ms
+    {
+        return Err("活动动画缓存与当前项目参数不匹配。".into());
+    }
+    Ok(cache)
+}
+
+fn config_hash(project_root: &Path) -> Result<String, String> {
+    let mut bytes = fs::read(project_root.join("config").join("layers.txt"))
+        .map_err(|e| format!("读取图层配置用于缓存校验失败：{e}"))?;
+    bytes.push(0);
+    bytes.extend_from_slice(&fs::read(project_root.join("config").join("animation.json"))
+        .map_err(|e| format!("读取动画配置用于缓存校验失败：{e}"))?);
+    Ok(format!("{:016x}", stable_hash(&bytes)))
 }
 
 /// Decode a cached JPEG frame. A missing/corrupt frame is reported to the
@@ -184,6 +247,7 @@ fn cache_is_complete(directory: &Path, expected: &FrameCacheManifest) -> bool {
     let Ok(actual) = serde_json::from_slice::<FrameCacheManifest>(&bytes) else { return false };
     actual.version == expected.version
         && actual.cache_key == expected.cache_key
+        && actual.config_hash == expected.config_hash
         && actual.frame_count == expected.frame_count
         && actual.width == expected.width
         && actual.height == expected.height
@@ -266,7 +330,7 @@ mod tests {
         let cache = FrameCache {
             directory: PathBuf::from("cache"),
             manifest: FrameCacheManifest {
-                version: CACHE_VERSION, cache_key: "abc".into(),
+                version: CACHE_VERSION, cache_key: "abc".into(), config_hash: "cfg".into(),
                 width: 10, height: 10, fps: 30, duration_ms: 1_000,
                 frame_count: 30, jpeg_quality: JPEG_QUALITY,
             },
