@@ -115,18 +115,8 @@ impl AnimatedScene {
             let h = (cached.height() as f64 * f64::from(factor))
                 .round().clamp(1.0, 16_384.0) as u32;
             if u64::from(w) * u64::from(h) > 40_000_000 { continue; }
-            let mut image = if w == cached.width() && h == cached.height() {
-                cached.clone()
-            } else {
-                imageops::resize(cached, w, h, imageops::FilterType::Triangle)
-            };
             let alpha = (state.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
             if alpha == 0 { continue; }
-            if alpha < 255 {
-                for pixel in image.pixels_mut() {
-                    pixel.0[3] = (u16::from(pixel.0[3]) * u16::from(alpha) / 255) as u8;
-                }
-            }
             let x = if state.x.is_finite() {
                 (f64::from(state.x) * self.design_scale).round() as i64
             } else { 0 };
@@ -138,6 +128,27 @@ impl AnimatedScene {
             } else {
                 0.0
             };
+
+            // The common case is an unchanged-size, fully opaque, unrotated
+            // layer. Blend directly from the decoded cache instead of cloning
+            // its full pixel buffer on every animation tick.
+            if w == cached.width() && h == cached.height()
+                && alpha == 255 && rotation.abs() <= 0.0001
+            {
+                imageops::overlay(&mut canvas, cached, x, y);
+                continue;
+            }
+
+            let mut image = if w == cached.width() && h == cached.height() {
+                cached.clone()
+            } else {
+                imageops::resize(cached, w, h, imageops::FilterType::Triangle)
+            };
+            if alpha < 255 {
+                for pixel in image.pixels_mut() {
+                    pixel.0[3] = (u16::from(pixel.0[3]) * u16::from(alpha) / 255) as u8;
+                }
+            }
             if rotation.abs() > 0.0001 {
                 let original_width = image.width();
                 let original_height = image.height();
