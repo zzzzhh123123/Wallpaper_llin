@@ -6,7 +6,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat};
+use image::{codecs::jpeg::JpegEncoder, DynamicImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
