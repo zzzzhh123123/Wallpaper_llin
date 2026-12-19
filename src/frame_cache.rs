@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::mpsc::Sender,
     time::UNIX_EPOCH,
 };
 
@@ -51,6 +52,18 @@ pub fn build_frame_cache(
     width: u32,
     height: u32,
 ) -> Result<FrameCache, String> {
+    build_frame_cache_with_status(project_root, scene, layers, document, width, height, None)
+}
+
+pub fn build_frame_cache_with_status(
+    project_root: &Path,
+    scene: &AnimatedScene,
+    layers: &[ImageLayer],
+    document: &AnimationDocument,
+    width: u32,
+    height: u32,
+    status: Option<&Sender<String>>,
+) -> Result<FrameCache, String> {
     document.validate()?;
     if layers.is_empty() {
         return Err("没有图层，无法生成动画帧缓存。".into());
@@ -95,6 +108,11 @@ pub fn build_frame_cache(
 
     let result = (|| -> Result<(), String> {
         for index in 0..frame_count {
+            if index == 0 || index % 10 == 0 || index + 1 == frame_count {
+                if let Some(status) = status {
+                    let _ = status.send(format!("CACHE_PROGRESS:{}:{}", index + 1, frame_count));
+                }
+            }
             let elapsed_ms = index.saturating_mul(1_000) / u64::from(document.fps);
             let states = states_at(document, layers, elapsed_ms);
             let frame = scene
