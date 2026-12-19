@@ -1,4 +1,5 @@
 pub mod animation;
+mod animation_player;
 mod editor;
 mod image_decode;
 mod renderer;
