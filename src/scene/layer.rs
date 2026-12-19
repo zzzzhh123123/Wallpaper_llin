@@ -18,6 +18,8 @@ const MAX_LAYER_DIMENSION: u32 = 16_384;
 #[derive(Debug, Clone)]
 pub struct ImageLayer {
     pub source: PathBuf,
+    /// Original first column from layers.txt, retained for stable animation-track IDs.
+    pub manifest_key: String,
     pub x: i64,
     pub y: i64,
     pub opacity: u8,
@@ -28,14 +30,22 @@ pub struct ImageLayer {
 
 impl ImageLayer {
     pub fn new(source: impl Into<PathBuf>) -> Self {
+        let source = source.into();
+        let manifest_key = source.to_string_lossy().replace('\\', "/");
         Self {
-            source: source.into(),
+            source,
+            manifest_key,
             x: 0,
             y: 0,
             opacity: 255,
             visible: true,
             scale: 1.0,
         }
+    }
+
+    pub fn with_manifest_key(mut self, key: impl Into<String>) -> Self {
+        self.manifest_key = key.into();
+        self
     }
 
     pub fn with_position(mut self, x: i64, y: i64) -> Self {
@@ -146,6 +156,7 @@ impl ImageScene {
             };
             scene.add_layer(
                 ImageLayer::new(source)
+                    .with_manifest_key(fields[0])
                     .with_position(x, y)
                     .with_opacity(opacity)
                     .with_visibility(visible)
