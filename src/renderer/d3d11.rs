@@ -1,10 +1,13 @@
 #![allow(static_mut_refs)]
 
-use std::{ffi::c_void, path::Path};
+use std::{collections::VecDeque, ffi::c_void, path::Path};
+
+use image::RgbaImage;
 
 use crate::{
     animation_player::AnimationPlayer,
     scene::{AnimatedScene, ImageLayer, ImageScene},
+    frame_cache::{FrameCache, FrameCacheWorker},
 };
 
 use windows::{
@@ -99,6 +102,10 @@ static mut ANIMATED_TEXTURE: Option<ID3D11Texture2D> = None;
 static mut ANIMATED_SCENE: Option<AnimatedScene> = None;
 static mut ANIMATION_PLAYER: Option<AnimationPlayer> = None;
 static mut ANIMATION_LAYERS: Option<Vec<ImageLayer>> = None;
+static mut ACTIVE_FRAME_CACHE: Option<FrameCache> = None;
+static mut FRAME_CACHE_WORKER: Option<FrameCacheWorker> = None;
+static mut CACHE_READY_FRAMES: VecDeque<(u64, RgbaImage)> = VecDeque::new();
+static mut CACHE_CURRENT_FRAME: Option<(u64, RgbaImage)> = None;
 const ANIMATION_TIMER_ID: usize = 1;
 static mut ANIMATION_INTERVAL_MS: u32 = 33;
 
@@ -266,27 +273,71 @@ unsafe fn render_frame(hwnd: HWND) {
 
 unsafe fn update_animation_frame(hwnd: HWND) {
     unsafe {
-        let (Some(context), Some(texture), Some(scene), Some(player), Some(layers)) = (
+        let (Some(context), Some(texture), Some(player)) = (
             RENDER_CONTEXT.as_ref(),
             ANIMATED_TEXTURE.as_ref(),
-            ANIMATED_SCENE.as_ref(),
             ANIMATION_PLAYER.as_ref(),
+        ) else { return; };
+
+        let mut cached_frame: Option<RgbaImage> = None;
+        let mut cache_failed = false;
+        if let (Some(cache), Some(worker)) = (
+            ACTIVE_FRAME_CACHE.as_ref(),
+            FRAME_CACHE_WORKER.as_ref(),
+        ) {
+            let frame_count = cache.manifest.frame_count.max(1);
+            let frame_index = (player.timeline_time_ms()
+                .saturating_mul(u64::from(cache.manifest.fps))
+                / 1_000)
+                .min(frame_count - 1);
+            worker.prefetch_three(frame_index, frame_count);
+
+            while let Some((index, decoded)) = worker.try_receive() {
+                match decoded {
+                    Ok(frame) => {
+                        if index == frame_index {
+                            CACHE_CURRENT_FRAME = Some((index, frame));
+                        } else if CACHE_READY_FRAMES.len() < 3 {
+                            CACHE_READY_FRAMES.push_back((index, frame));
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("读取动画缓存帧失败：{error}");
+                        cache_failed = true;
+                    }
+                }
+            }
+            if let Some(position) = CACHE_READY_FRAMES.iter().position(|(index, _)| *index == frame_index) {
+                if let Some((index, frame)) = CACHE_READY_FRAMES.remove(position) {
+                    CACHE_CURRENT_FRAME = Some((index, frame));
+                }
+            }
+            if let Some((_, frame)) = CACHE_CURRENT_FRAME.as_ref() {
+                cached_frame = Some(frame.clone());
+            }
+        }
+
+        let frame = if let Some(frame) = cached_frame {
+            frame
+        } else if let (Some(scene), Some(layers)) = (
+            ANIMATED_SCENE.as_ref(),
             ANIMATION_LAYERS.as_ref(),
-        ) else {
+        ) {
+            let states = player.states_for_layers(layers);
+            match scene.compose_frame(&states) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    eprintln!("动画帧合成失败：{error}");
+                    return;
+                }
+            }
+        } else {
+            if cache_failed {
+                eprintln!("缓存帧不可用，且原始图层素材无法实时合成。");
+            }
             return;
         };
 
-        let states = player.states_for_layers(layers);
-        let frame = match scene.compose_frame(&states) {
-            Ok(frame) => frame,
-            Err(error) => {
-                eprintln!("动画帧合成失败：{error}");
-                return;
-            }
-        };
-
-        // 先解除像素着色器对 SRV 的绑定，再更新同一张 GPU 纹理，
-        // 避免 D3D11 同时读写同一资源产生资源冲突。
         context.PSSetShaderResources(0, Some(&[None]));
         context.UpdateSubresource(
             texture,
