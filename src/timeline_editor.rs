@@ -2,6 +2,7 @@ use crate::animation::{
     AnimationDocument, Interpolation, Keyframe, KeyframeValues, LayerState, LayerTrack, LoopMode,
 };
 use crate::image_decode::load_preview_rgba;
+use crate::scene::ImageScene;
 use eframe::egui;
 use rfd::FileDialog;
 #[cfg(windows)]
@@ -15,6 +16,8 @@ use windows::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -43,6 +46,7 @@ pub struct TimelineEditor {
     drag_start: Option<(usize, egui::Pos2, LayerState, egui::Vec2)>,
     resize_start: Option<(usize, egui::Pos2, f32)>,
     status: String,
+    cache_status_rx: Option<Receiver<String>>,
 }
 
 fn configure_chinese_font(ctx: &egui::Context) -> bool {
@@ -146,6 +150,7 @@ impl TimelineEditor {
             drag_start: None,
             resize_start: None,
             status,
+            cache_status_rx: None,
         }
     }
 
@@ -221,7 +226,8 @@ impl TimelineEditor {
                             } else {
                                 "桌面播放器未运行或未能收到通知；下次启动将读取已保存配置"
                             };
-                            format!("动画与图层配置已保存；{}：{}", refresh_status, path.display())
+                            self.start_cache_build();
+                            format!("动画与图层配置已保存；{}。正在后台生成播放缓存。", refresh_status)
                         }
                         Err(e) => format!("图层配置已保存，但动画配置保存失败：{e}"),
                     },
@@ -230,6 +236,35 @@ impl TimelineEditor {
             }
             Err(e) => self.status = format!("动画校验失败，未保存：{e}"),
         }
+    }
+
+    fn start_cache_build(&mut self) {
+        let root = self.root.clone();
+        let document = self.doc.clone();
+        let (tx, rx) = mpsc::channel::<String>();
+        self.cache_status_rx = Some(rx);
+        self.status = "动画配置已保存，正在后台准备逐帧播放缓存……".into();
+        thread::spawn(move || {
+            let result = (|| -> Result<PathBuf, String> {
+                let (screen_width, screen_height) = crate::system::desktop::primary_screen_size();
+                let (width, height) = ImageScene::recommended_render_size(
+                    screen_width.max(1) as u32,
+                    screen_height.max(1) as u32,
+                );
+                let manifest_path = root.join("config").join("layers.txt");
+                let scene = ImageScene::from_manifest(width, height, &manifest_path, &root)?;
+                let animated_scene = scene.prepare_animated().map_err(|e| format!("准备图层素材失败：{e}"))?;
+                let cache = crate::frame_cache::build_frame_cache_with_status(
+                    &root, &animated_scene, &scene.layers, &document, width, height, Some(&tx),
+                )?;
+                Ok(cache.directory)
+            })();
+            let message = match result {
+                Ok(path) => format!("CACHE_DONE:OK:{}", path.display()),
+                Err(error) => format!("CACHE_DONE:ERR:{error}"),
+            };
+            let _ = tx.send(message);
+        });
     }
 
     fn accept_text(&mut self, text: &str) {
@@ -816,6 +851,26 @@ fn draw_rotated_texture(
 
 impl eframe::App for TimelineEditor {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let cache_messages = self.cache_status_rx.as_ref().map(|rx| rx.try_iter().collect::<Vec<_>>()).unwrap_or_default();
+        for message in cache_messages {
+            if let Some(progress) = message.strip_prefix("CACHE_PROGRESS:") {
+                let values = progress.split(':').collect::<Vec<_>>();
+                if values.len() == 2 {
+                    self.status = format!("正在生成播放缓存：第 {}/{} 帧", values[0], values[1]);
+                }
+            } else if let Some(done) = message.strip_prefix("CACHE_DONE:") {
+                self.cache_status_rx = None;
+                if let Some(path) = done.strip_prefix("OK:") {
+                    self.status = format!("播放缓存生成完成：{path}");
+                    let _ = notify_desktop_player_refresh();
+                } else if let Some(error) = done.strip_prefix("ERR:") {
+                    self.status = format!("动画已保存，但缓存生成失败；桌面播放器仍可使用实时合成：{error}");
+                }
+            }
+        }
+        if self.cache_status_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         if self.playing {
             let now = Instant::now();
             let elapsed = now.duration_since(self.last_tick).as_millis() as u64;
