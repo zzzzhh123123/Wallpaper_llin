@@ -179,7 +179,7 @@ impl AnimationPlayer {
     }
 }
 
-fn stable_layer_id(manifest_key: &str) -> String {
+pub(crate) fn stable_layer_id(manifest_key: &str) -> String {
     let normalized = manifest_key.replace('\\', "/").to_lowercase();
     format!("layer_{:016x}", stable_hash(normalized.as_bytes()))
 }

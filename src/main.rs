@@ -1,4 +1,4 @@
-pub mod animation;
+pub mod animation;\nmod frame_cache;
 mod animation_player;
 mod editor;
 mod image_decode;
