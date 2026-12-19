@@ -3,7 +3,8 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    collections::HashSet,
+    sync::{mpsc::{self, Receiver, Sender, SyncSender, TrySendError}, Arc, Mutex},
     thread,
     time::UNIX_EPOCH,
 };
@@ -42,6 +43,7 @@ struct ActiveFrameCache {
 pub struct FrameCacheWorker {
     request_tx: SyncSender<u64>,
     result_rx: Receiver<(u64, Result<image::RgbaImage, String>)>,
+    pending: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl FrameCacheWorker {
@@ -49,6 +51,8 @@ impl FrameCacheWorker {
     pub fn new(cache: FrameCache) -> Self {
         let (request_tx, request_rx) = mpsc::sync_channel::<u64>(3);
         let (result_tx, result_rx) = mpsc::sync_channel::<(u64, Result<image::RgbaImage, String>)>(3);
+        let pending = Arc::new(Mutex::new(HashSet::new()));
+        let worker_pending = Arc::clone(&pending);
         thread::spawn(move || {
             while let Ok(index) = request_rx.recv() {
                 let decoded = decode_frame(&cache, index);
@@ -57,19 +61,28 @@ impl FrameCacheWorker {
                 }
             }
         });
-        Self { request_tx, result_rx }
+        Self { request_tx, result_rx, pending }
     }
 
     /// Queue a frame without blocking the render thread.
     pub fn request(&self, index: u64) {
+        let Ok(mut pending) = self.pending.lock() else { return; };
+        if !pending.insert(index) { return; }
         match self.request_tx.try_send(index) {
-            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                pending.remove(&index);
+            }
         }
     }
 
     /// Return one decoded frame if the worker has finished it.
     pub fn try_receive(&self) -> Option<(u64, Result<image::RgbaImage, String>)> {
-        self.result_rx.try_recv().ok()
+        let result = self.result_rx.try_recv().ok()?;
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(&result.0);
+        }
+        Some(result)
     }
 
     /// Keep up to three frames in flight, starting at the requested index.
