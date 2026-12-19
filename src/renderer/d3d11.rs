@@ -85,6 +85,7 @@ use windows::{
     },
 };
 
+static mut RENDER_DEVICE: Option<ID3D11Device> = None;
 static mut RENDER_CONTEXT: Option<ID3D11DeviceContext> = None;
 static mut RENDER_TARGET: Option<ID3D11RenderTargetView> = None;
 static mut SWAP_CHAIN: Option<IDXGISwapChain> = None;
@@ -357,19 +358,46 @@ unsafe extern "system" fn window_proc(
                             if let Some(scene) = ANIMATED_SCENE.as_ref() {
                                 match scene.compose_frame(&states) {
                                     Ok(frame) => {
-                                        if let (Some(context), Some(texture)) = (
-                                            RENDER_CONTEXT.as_ref(),
-                                            ANIMATED_TEXTURE.as_ref(),
-                                        ) {
+                                        if let Some(context) = RENDER_CONTEXT.as_ref() {
+                                            // 先解除旧 SRV 绑定。若画布尺寸改变，必须连同
+                                            // Texture2D 与 SRV 一起重建，不能向旧尺寸纹理写入。
                                             context.PSSetShaderResources(0, Some(&[None]));
-                                            context.UpdateSubresource(
-                                                texture,
-                                                0,
-                                                None,
-                                                frame.as_raw().as_ptr() as *const c_void,
-                                                frame.width().saturating_mul(4),
-                                                frame.as_raw().len().min(u32::MAX as usize) as u32,
-                                            );
+                                            let dimensions_changed =
+                                                frame.width() != WALLPAPER_WIDTH
+                                                    || frame.height() != WALLPAPER_HEIGHT;
+                                            if dimensions_changed {
+                                                if let Some(device) = RENDER_DEVICE.as_ref() {
+                                                    match super::texture::create_rgba_texture_resource(
+                                                        device,
+                                                        frame.width(),
+                                                        frame.height(),
+                                                        frame.as_raw(),
+                                                    ) {
+                                                        Ok((new_texture, new_view)) => {
+                                                            ANIMATED_TEXTURE = Some(new_texture);
+                                                            WALLPAPER_VIEW = Some(new_view);
+                                                            WALLPAPER_WIDTH = frame.width();
+                                                            WALLPAPER_HEIGHT = frame.height();
+                                                        }
+                                                        Err(error) => {
+                                                            eprintln!("重建桌面纹理失败：{error}");
+                                                            return LRESULT(0);
+                                                        }
+                                                    }
+                                                } else {
+                                                    eprintln!("重建桌面纹理失败：D3D11 设备不可用");
+                                                    return LRESULT(0);
+                                                }
+                                            } else if let Some(texture) = ANIMATED_TEXTURE.as_ref() {
+                                                context.UpdateSubresource(
+                                                    texture,
+                                                    0,
+                                                    None,
+                                                    frame.as_raw().as_ptr() as *const c_void,
+                                                    frame.width().saturating_mul(4),
+                                                    frame.as_raw().len().min(u32::MAX as usize) as u32,
+                                                );
+                                            }
                                         }
                                         if !paused {
                                             let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
@@ -632,6 +660,7 @@ pub fn run() -> windows::core::Result<()> {
         println!("Render Target: SUCCESS");
 
         // 将图形资源交给窗口重绘回调。
+        RENDER_DEVICE = Some(device.clone());
         RENDER_CONTEXT = Some(context);
         RENDER_TARGET = Some(target);
         SWAP_CHAIN = Some(swap_chain);
@@ -680,6 +709,7 @@ pub fn run() -> windows::core::Result<()> {
         }
 
         // 退出前释放全局 COM 接口引用。
+        RENDER_DEVICE = None;
         RENDER_CONTEXT = None;
         RENDER_TARGET = None;
         SWAP_CHAIN = None;
