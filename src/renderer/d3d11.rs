@@ -800,7 +800,7 @@ pub fn run() -> windows::core::Result<()> {
             .as_ref()
             .map(|player| player.frame_interval().as_millis().clamp(1, u128::from(u32::MAX)) as u32)
             .unwrap_or(33);
-        if SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None).unwrap_or(0) == 0 {
+        if SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None) == 0 {
             eprintln!("无法启动动画定时器，当前壁纸将保持首帧显示。");
         }
 
