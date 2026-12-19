@@ -408,11 +408,36 @@ unsafe extern "system" fn window_proc(
                             ANIMATION_INTERVAL_MS = player.frame_interval()
                                 .as_millis().clamp(1, u128::from(u32::MAX)) as u32;
                             let paused = player.is_paused();
+                            let mut refreshed_cache = crate::frame_cache::load_active_frame_cache(
+                                project_root,
+                                WALLPAPER_WIDTH,
+                                WALLPAPER_HEIGHT,
+                                player.document(),
+                            ).ok();
+                            let cached_frame = refreshed_cache.as_ref()
+                                .and_then(|cache| crate::frame_cache::decode_frame(cache, 0).ok());
+                            if cached_frame.is_none() {
+                                refreshed_cache = None;
+                            }
+                            FRAME_CACHE_WORKER = refreshed_cache.clone().map(FrameCacheWorker::new);
+                            ACTIVE_FRAME_CACHE = refreshed_cache;
+                            CACHE_READY_FRAMES.clear();
+                            CACHE_CURRENT_FRAME = cached_frame.map(|frame| (0, frame));
+                            if let (Some(cache), Some(worker)) = (
+                                ACTIVE_FRAME_CACHE.as_ref(), FRAME_CACHE_WORKER.as_ref(),
+                            ) {
+                                worker.prefetch_three(1, cache.manifest.frame_count);
+                            }
                             let states = player.states_for_layers(
                                 ANIMATION_LAYERS.as_deref().unwrap_or(&[]),
                             );
                             if let Some(scene) = ANIMATED_SCENE.as_ref() {
-                                match scene.compose_frame(&states) {
+                                let frame_result = if let Some((_, frame)) = CACHE_CURRENT_FRAME.as_ref() {
+                                    Ok(frame.clone())
+                                } else {
+                                    scene.compose_frame(&states)
+                                };
+                                match frame_result {
                                     Ok(frame) => {
                                         if let Some(context) = RENDER_CONTEXT.as_ref() {
                                             // 先解除旧 SRV 绑定。若画布尺寸改变，必须连同
