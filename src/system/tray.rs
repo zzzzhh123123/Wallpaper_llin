@@ -33,6 +33,8 @@ use windows::{
 };
 
 pub const CALLBACK_MESSAGE: u32 = WM_APP + 0x31;
+pub const PLAYER_CONTROL_MESSAGE: u32 = WM_APP + 0x32;
+pub const PLAYER_REFRESH_MESSAGE: u32 = WM_APP + 0x33;
 const TRAY_ID: u32 = 1;
 
 const CMD_TOGGLE_PLAYBACK: usize = 1001;
@@ -144,7 +146,12 @@ unsafe fn show_menu(hwnd: HWND) {
         match selected.0 as usize {
             CMD_TOGGLE_PLAYBACK => {
                 IS_PAUSED = !IS_PAUSED;
-                let _ = ShowWindow(hwnd, if IS_PAUSED { SW_HIDE } else { SW_SHOW });
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    PLAYER_CONTROL_MESSAGE,
+                    WPARAM(if IS_PAUSED { 1 } else { 0 }),
+                    LPARAM(0),
+                );
                 println!(
                     "Wallpaper playback: {}",
                     if IS_PAUSED { "PAUSED" } else { "RESUMED" }
