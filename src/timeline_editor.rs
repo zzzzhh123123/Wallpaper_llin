@@ -791,7 +791,7 @@ impl eframe::App for TimelineEditor {
         }
         egui::TopBottomPanel::top("timeline-toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("RustWallpaper · 时间轴");
+                ui.heading("RustWallpaper · 动画编辑器");
                 if ui
                     .button(if self.playing { "暂停" } else { "播放" })
                     .clicked()
@@ -1059,7 +1059,7 @@ pub fn run() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "RustWallpaper - 时间轴与 AI 协作",
+        "RustWallpaper - 动画编辑器",
         options,
         Box::new(|cc| Ok(Box::new(TimelineEditor::new(cc)))),
     )
