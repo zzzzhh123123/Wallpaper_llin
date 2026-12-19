@@ -71,9 +71,12 @@ impl AnimationPlayer {
             }
         };
 
+        // Reloading configuration must not unexpectedly resume a player that
+        // the user explicitly paused from the tray.
+        let was_paused = self.is_paused();
         self.document = document;
         self.started_at = Instant::now();
-        self.paused_at = None;
+        self.paused_at = was_paused.then(Instant::now);
         self.paused_total = Duration::ZERO;
     }
 
@@ -267,6 +270,42 @@ mod tests {
         player.reload(&root);
         assert_eq!(player.document().duration_ms, 321);
         assert!(player.elapsed_ms() >= before);
+    }
+
+    #[test]
+    fn successful_reload_preserves_paused_state_and_restarts_at_zero() {
+        let root = std::env::temp_dir().join(format!(
+            "rustwallpaper-reload-paused-{}",
+            std::process::id()
+        ));
+        let config = root.join("config");
+        fs::create_dir_all(&config).expect("create config directory");
+        let document = AnimationDocument {
+            duration_ms: 2_000,
+            ..Default::default()
+        };
+        fs::write(
+            config.join("animation.json"),
+            document.to_json().expect("serialize animation"),
+        )
+        .expect("write animation");
+
+        let mut player = AnimationPlayer {
+            document: AnimationDocument::default(),
+            started_at: Instant::now() - Duration::from_millis(500),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        player.pause();
+        player.reload(&root);
+
+        assert!(player.is_paused());
+        assert_eq!(player.document().duration_ms, 2_000);
+        assert_eq!(player.elapsed_ms(), 0);
+        player.resume();
+        assert!(!player.is_paused());
+
+        fs::remove_dir_all(root).expect("remove temporary config");
     }
 
     #[test]
