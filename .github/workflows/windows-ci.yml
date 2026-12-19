@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/rustwallpaper-tray-timeline-reopen
+      - feature/wallpaper-library-manager
   pull_request:
     branches:
       - feature/rustwallpaper-tray-timeline-reopen
