@@ -149,6 +149,7 @@ pub fn build_frame_cache_with_status(
     };
 
     if cache_is_complete(&final_dir, &manifest) {
+        publish_active_cache(&root, &cache_key, &config_hash)?;
         return Ok(FrameCache { directory: final_dir, manifest });
     }
 
@@ -200,19 +201,7 @@ pub fn build_frame_cache_with_status(
         return Err(error);
     }
 
-    let active = ActiveFrameCache { cache_key: cache_key.clone(), config_hash };
-    let active_path = root.join("current.json");
-    let active_temp = root.join(".current.json.tmp");
-    let active_bytes = serde_json::to_vec_pretty(&active)
-        .map_err(|e| format!("序列化活动缓存指针失败：{e}"))?;
-    fs::write(&active_temp, active_bytes)
-        .map_err(|e| format!("写入活动缓存指针失败：{e}"))?;
-    if active_path.exists() {
-        fs::remove_file(&active_path)
-            .map_err(|e| format!("替换活动缓存指针失败：{e}"))?;
-    }
-    fs::rename(&active_temp, &active_path)
-        .map_err(|e| format!("发布活动缓存指针失败：{e}"))?;
+    publish_active_cache(&root, &cache_key, &config_hash)?;
     Ok(FrameCache { directory: final_dir, manifest })
 }
 
@@ -228,6 +217,26 @@ pub fn load_frame_cache(directory: &Path, expected_key: &str) -> Result<FrameCac
     Ok(FrameCache { directory: directory.to_path_buf(), manifest })
 }
 
+
+fn publish_active_cache(root: &Path, cache_key: &str, config_hash: &str) -> Result<(), String> {
+    let active = ActiveFrameCache {
+        cache_key: cache_key.to_string(),
+        config_hash: config_hash.to_string(),
+    };
+    let active_path = root.join("current.json");
+    let active_temp = root.join(".current.json.tmp");
+    let active_bytes = serde_json::to_vec_pretty(&active)
+        .map_err(|e| format!("序列化活动缓存指针失败：{e}"))?;
+    fs::write(&active_temp, active_bytes)
+        .map_err(|e| format!("写入活动缓存指针失败：{e}"))?;
+    if active_path.exists() {
+        fs::remove_file(&active_path)
+            .map_err(|e| format!("替换活动缓存指针失败：{e}"))?;
+    }
+    fs::rename(&active_temp, &active_path)
+        .map_err(|e| format!("发布活动缓存指针失败：{e}"))?;
+    Ok(())
+}
 
 /// Load the last fully published cache if it still matches the saved project.
 /// This intentionally does not inspect source image files, so cached playback
