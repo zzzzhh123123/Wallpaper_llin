@@ -1,7 +1,7 @@
 use std::{ffi::c_void, path::Path};
 
 use windows::{
-    core::Error,
+    core::{Error, Interface},
     Win32::{
         Graphics::{
             Direct3D11::{
