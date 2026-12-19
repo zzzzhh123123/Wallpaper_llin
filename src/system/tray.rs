@@ -38,11 +38,9 @@ const TRAY_ID: u32 = 1;
 const CMD_TOGGLE_PLAYBACK: usize = 1001;
 const CMD_OPEN_EDITOR: usize = 1002;
 const CMD_EXIT: usize = 1003;
-const CMD_OPEN_TIMELINE: usize = 1004;
 
 static mut IS_PAUSED: bool = false;
 static mut EDITOR_PROCESS: Option<Child> = None;
-static mut TIMELINE_PROCESS: Option<Child> = None;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -85,9 +83,6 @@ pub fn remove(hwnd: HWND) {
         if let Some(mut child) = EDITOR_PROCESS.take() {
             let _ = child.try_wait();
         }
-        if let Some(mut child) = TIMELINE_PROCESS.take() {
-            let _ = child.try_wait();
-        }
     }
 }
 
@@ -103,7 +98,9 @@ unsafe fn open_editor() {
         EDITOR_PROCESS = None;
 
         match std::env::current_exe() {
-            Ok(executable) => match Command::new(executable).arg("--editor").spawn() {
+            // The unified animation editor combines image/layer editing, canvas
+            // preview, timeline, keyframes, and animation properties.
+            Ok(executable) => match Command::new(executable).arg("--timeline").spawn() {
                 Ok(child) => EDITOR_PROCESS = Some(child),
                 Err(error) => eprintln!("启动编辑器失败：{error}"),
             },
@@ -113,29 +110,6 @@ unsafe fn open_editor() {
 }
 
 
-/// Launches the timeline editor as a child process. Closing that window only
-/// ends the editor process; the wallpaper player and its tray icon keep running.
-unsafe fn open_timeline_editor() {
-    unsafe {
-        let editor_is_running = TIMELINE_PROCESS
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if editor_is_running {
-            eprintln!("时间轴编辑器已经打开。");
-            return;
-        }
-        TIMELINE_PROCESS = None;
-
-        match std::env::current_exe() {
-            Ok(executable) => match Command::new(executable).arg("--timeline").spawn() {
-                Ok(child) => TIMELINE_PROCESS = Some(child),
-                Err(error) => eprintln!("启动时间轴编辑器失败：{error}"),
-            },
-            Err(error) => eprintln!("无法定位 RustWallpaper.exe：{error}"),
-        }
-    }
-}
-
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -144,13 +118,11 @@ unsafe fn show_menu(hwnd: HWND) {
 
         let toggle_label = if IS_PAUSED { "继续播放" } else { "暂停壁纸" };
         let toggle = wide(toggle_label);
-        let editor = wide("打开动态壁纸编辑器");
-        let timeline = wide("打开时间轴编辑器");
+        let editor = wide("打开动画编辑器");
         let exit = wide("退出 RustWallpaper");
 
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PLAYBACK, PCWSTR(toggle.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_EDITOR, PCWSTR(editor.as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_TIMELINE, PCWSTR(timeline.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(exit.as_ptr()));
 
@@ -179,7 +151,6 @@ unsafe fn show_menu(hwnd: HWND) {
                 );
             }
             CMD_OPEN_EDITOR => open_editor(),
-            CMD_OPEN_TIMELINE => open_timeline_editor(),
             CMD_EXIT => {
                 // WM_CLOSE is handled by the renderer window procedure; WM_DESTROY
                 // then removes this icon and terminates the message loop.
