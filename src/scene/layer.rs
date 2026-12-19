@@ -263,10 +263,20 @@ impl ImageScene {
                 ));
             }
 
-            let x = fields[1].parse::<i64>()
+            // The timeline editor stores sub-pixel coordinates as decimals.
+            // The scene manifest currently uses integer design-canvas positions,
+            // so accept finite floats and round them to the nearest design pixel.
+            let x_value = fields[1].parse::<f32>()
                 .map_err(|_| format!("图层清单第 {} 行的 x 坐标无效", index + 1))?;
-            let y = fields[2].parse::<i64>()
+            let y_value = fields[2].parse::<f32>()
                 .map_err(|_| format!("图层清单第 {} 行的 y 坐标无效", index + 1))?;
+            if !x_value.is_finite() || !y_value.is_finite()
+                || x_value.abs() > i64::MAX as f32 || y_value.abs() > i64::MAX as f32
+            {
+                return Err(format!("图层清单第 {} 行的坐标超出有效范围", index + 1));
+            }
+            let x = x_value.round() as i64;
+            let y = y_value.round() as i64;
             let opacity = fields[3].parse::<u8>()
                 .map_err(|_| format!("图层清单第 {} 行的透明度必须为 0 到 255", index + 1))?;
             let visible = match fields[4].to_ascii_lowercase().as_str() {
