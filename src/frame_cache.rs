@@ -52,7 +52,6 @@ impl FrameCacheWorker {
         let (request_tx, request_rx) = mpsc::sync_channel::<u64>(3);
         let (result_tx, result_rx) = mpsc::sync_channel::<(u64, Result<image::RgbaImage, String>)>(3);
         let pending = Arc::new(Mutex::new(HashSet::new()));
-        let worker_pending = Arc::clone(&pending);
         thread::spawn(move || {
             while let Ok(index) = request_rx.recv() {
                 let decoded = decode_frame(&cache, index);
