@@ -205,14 +205,12 @@ impl TimelineEditor {
         match self.doc.to_json() {
             Ok(json) => {
                 let path = self.root.join("config").join("animation.json");
-                let result =
-                    fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, json));
-                self.status = match result {
-                    Ok(()) => match self.save_layers() {
+                self.status = match self.save_layers() {
+                    Ok(()) => match atomic_write(&path, json.as_bytes()) {
                         Ok(()) => format!("动画与图层配置已保存：{}", path.display()),
-                        Err(e) => format!("动画已保存，但图层配置保存失败：{e}"),
+                        Err(e) => format!("图层配置已保存，但动画配置保存失败：{e}"),
                     },
-                    Err(e) => format!("保存失败：{e}"),
+                    Err(e) => format!("保存图层配置失败：{e}"),
                 };
             }
             Err(e) => self.status = format!("动画校验失败，未保存：{e}"),
@@ -491,7 +489,7 @@ impl TimelineEditor {
             ));
         }
         let path = self.root.join("config").join("layers.txt");
-        fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+        atomic_write(&path, (lines.join("\n") + "\n").as_bytes())
     }
 
     fn draw_preview(&mut self, ui: &mut egui::Ui) {
@@ -1017,6 +1015,26 @@ impl eframe::App for TimelineEditor {
             ui.label(&self.status);
         });
     }
+}
+
+/// Replace a configuration file through a sibling temporary file so the
+/// running desktop player never observes a partially-written JSON or manifest.
+fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| "配置文件缺少父目录".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config");
+    let temporary = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    fs::write(&temporary, contents).map_err(|error| {
+        format!("写入临时配置文件失败：{error}")
+    })?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("替换配置文件失败：{error}"));
+    }
+    Ok(())
 }
 
 fn read_layers(root: &Path, path: &Path) -> Vec<LayerInfo> {
