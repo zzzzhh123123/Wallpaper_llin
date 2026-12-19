@@ -334,15 +334,62 @@ unsafe extern "system" fn window_proc(
 
     if message == crate::system::tray::PLAYER_REFRESH_MESSAGE {
         unsafe {
-            if let Some(player) = ANIMATION_PLAYER.as_mut() {
-                player.reload(Path::new(env!("CARGO_MANIFEST_DIR")));
-                ANIMATION_INTERVAL_MS = player.frame_interval()
-                    .as_millis().clamp(1, u128::from(u32::MAX)) as u32;
-                if !player.is_paused() {
-                    let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
-                    let _ = SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None);
-                    update_animation_frame(hwnd);
-                }
+            let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let manifest_path = project_root.join("config").join("layers.txt");
+            match ImageScene::from_manifest(
+                WALLPAPER_WIDTH,
+                WALLPAPER_HEIGHT,
+                &manifest_path,
+                project_root,
+            ) {
+                Ok(scene) => match scene.prepare_animated() {
+                    Ok(animated_scene) => {
+                        ANIMATION_LAYERS = Some(scene.layers.clone());
+                        ANIMATED_SCENE = Some(animated_scene);
+                        if let Some(player) = ANIMATION_PLAYER.as_mut() {
+                            player.reload(project_root);
+                            ANIMATION_INTERVAL_MS = player.frame_interval()
+                                .as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+                            let paused = player.is_paused();
+                            let states = player.states_for_layers(
+                                ANIMATION_LAYERS.as_deref().unwrap_or(&[]),
+                            );
+                            if let Some(scene) = ANIMATED_SCENE.as_ref() {
+                                match scene.compose_frame(&states) {
+                                    Ok(frame) => {
+                                        if let (Some(context), Some(texture)) = (
+                                            RENDER_CONTEXT.as_ref(),
+                                            ANIMATED_TEXTURE.as_ref(),
+                                        ) {
+                                            context.PSSetShaderResources(0, Some(&[None]));
+                                            context.UpdateSubresource(
+                                                texture,
+                                                0,
+                                                None,
+                                                frame.as_raw().as_ptr() as *const c_void,
+                                                frame.width().saturating_mul(4),
+                                                frame.as_raw().len().min(u32::MAX as usize) as u32,
+                                            );
+                                        }
+                                        if !paused {
+                                            let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
+                                            let _ = SetTimer(
+                                                Some(hwnd),
+                                                ANIMATION_TIMER_ID,
+                                                ANIMATION_INTERVAL_MS,
+                                                None,
+                                            );
+                                        }
+                                        render_frame(hwnd);
+                                    }
+                                    Err(error) => eprintln!("刷新动画首帧失败：{error}"),
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("重新加载图层缓存失败：{error}"),
+                },
+                Err(error) => eprintln!("重新读取图层清单失败：{error}"),
             }
         }
         return LRESULT(0);
