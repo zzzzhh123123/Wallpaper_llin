@@ -47,6 +47,7 @@ pub struct TimelineEditor {
     resize_start: Option<(usize, egui::Pos2, f32)>,
     status: String,
     cache_status_rx: Option<Receiver<String>>,
+    apply_after_cache: bool,
 }
 
 fn configure_chinese_font(ctx: &egui::Context) -> bool {
@@ -151,6 +152,7 @@ impl TimelineEditor {
             resize_start: None,
             status,
             cache_status_rx: None,
+            apply_after_cache: false,
         }
     }
 
@@ -214,25 +216,25 @@ impl TimelineEditor {
         }
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, apply_to_desktop: bool) {
         match self.doc.to_json() {
             Ok(json) => {
                 let path = self.root.join("config").join("animation.json");
-                self.status = match self.save_layers() {
+                match self.save_layers() {
                     Ok(()) => match atomic_write(&path, json.as_bytes()) {
                         Ok(()) => {
-                            let refresh_status = if notify_desktop_player_refresh() {
-                                "桌面播放器已收到刷新通知"
-                            } else {
-                                "桌面播放器未运行或未能收到通知；下次启动将读取已保存配置"
-                            };
+                            self.apply_after_cache = apply_to_desktop;
                             self.start_cache_build();
-                            format!("动画与图层配置已保存；{}。正在后台生成播放缓存。", refresh_status)
+                            self.status = if apply_to_desktop {
+                                "动画与图层配置已保存。正在生成缓存，完成后会自动应用到桌面……".into()
+                            } else {
+                                "动画与图层配置已保存，正在后台生成播放缓存。点击“应用到桌面”可在缓存完成后刷新壁纸。".into()
+                            };
                         }
-                        Err(e) => format!("图层配置已保存，但动画配置保存失败：{e}"),
+                        Err(e) => self.status = format!("图层配置已保存，但动画配置保存失败：{e}"),
                     },
-                    Err(e) => format!("保存图层配置失败：{e}"),
-                };
+                    Err(e) => self.status = format!("保存图层配置失败：{e}"),
+                }
             }
             Err(e) => self.status = format!("动画校验失败，未保存：{e}"),
         }
@@ -861,11 +863,29 @@ impl eframe::App for TimelineEditor {
             } else if let Some(done) = message.strip_prefix("CACHE_DONE:") {
                 self.cache_status_rx = None;
                 if let Some(path) = done.strip_prefix("OK:") {
-                    self.status = format!("播放缓存生成完成：{path}");
-                    let _ = notify_desktop_player_refresh();
+                    if self.apply_after_cache {
+                        let refreshed = notify_desktop_player_refresh();
+                        self.status = if refreshed {
+                            format!("播放缓存生成完成，桌面播放器已收到应用通知：{path}")
+                        } else {
+                            format!("缓存已生成，但未找到运行中的桌面播放器；下次启动将使用新配置：{path}")
+                        };
+                    } else {
+                        self.status = format!("播放缓存生成完成：{path}。尚未应用到桌面。");
+                    }
                 } else if let Some(error) = done.strip_prefix("ERR:") {
-                    self.status = format!("动画已保存，但缓存生成失败；桌面播放器仍可使用实时合成：{error}");
+                    if self.apply_after_cache {
+                        let refreshed = notify_desktop_player_refresh();
+                        self.status = if refreshed {
+                            format!("缓存生成失败，已通知桌面播放器使用实时合成：{error}")
+                        } else {
+                            format!("缓存生成失败，且桌面播放器未运行；配置已保存，下次启动会尝试实时合成：{error}")
+                        };
+                    } else {
+                        self.status = format!("动画已保存，但缓存生成失败；尚未应用到桌面：{error}");
+                    }
                 }
+                self.apply_after_cache = false;
             }
         }
         if self.cache_status_rx.is_some() {
@@ -898,7 +918,10 @@ impl eframe::App for TimelineEditor {
                     self.playhead = 0;
                 }
                 if ui.button("保存动画").clicked() {
-                    self.save();
+                    self.save(false);
+                }
+                if ui.button("应用到桌面").clicked() {
+                    self.save(true);
                 }
                 if ui.button("导入图片").clicked() {
                     self.import_images(ctx);
