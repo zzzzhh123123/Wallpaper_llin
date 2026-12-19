@@ -196,7 +196,7 @@ impl ImageScene {
         let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
             .min(self.height as f64 / DESIGN_HEIGHT as f64);
 
-        for layer in &self.layers {
+        for layer in self.layers.iter().rev() {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
