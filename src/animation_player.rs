@@ -123,7 +123,7 @@ mod tests {
             paused_total: Duration::ZERO,
         };
         let state = player.state_for_manifest_key(
-            "ASSETS\CHARACTER.PNG",
+            "ASSETS\\CHARACTER.PNG",
             0,
             LayerState::default(),
         );
