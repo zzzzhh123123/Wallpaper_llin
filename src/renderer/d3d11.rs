@@ -99,6 +99,7 @@ static mut ANIMATED_SCENE: Option<AnimatedScene> = None;
 static mut ANIMATION_PLAYER: Option<AnimationPlayer> = None;
 static mut ANIMATION_LAYERS: Option<Vec<ImageLayer>> = None;
 const ANIMATION_TIMER_ID: usize = 1;
+static mut ANIMATION_INTERVAL_MS: u32 = 33;
 
 static mut SWAP_WIDTH: f32 = 1100.0;
 static mut SWAP_HEIGHT: f32 = 680.0;
@@ -313,6 +314,38 @@ unsafe extern "system" fn window_proc(
         if let Some(result) = crate::system::tray::handle_message(hwnd, lparam) {
             return result;
         }
+    }
+
+    if message == crate::system::tray::PLAYER_CONTROL_MESSAGE {
+        unsafe {
+            if let Some(player) = ANIMATION_PLAYER.as_mut() {
+                if wparam.0 != 0 {
+                    player.pause();
+                    let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
+                } else {
+                    player.resume();
+                    let _ = SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None);
+                    update_animation_frame(hwnd);
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+
+    if message == crate::system::tray::PLAYER_REFRESH_MESSAGE {
+        unsafe {
+            if let Some(player) = ANIMATION_PLAYER.as_mut() {
+                player.reload(Path::new(env!("CARGO_MANIFEST_DIR")));
+                ANIMATION_INTERVAL_MS = player.frame_interval()
+                    .as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+                if !player.is_paused() {
+                    let _ = KillTimer(Some(hwnd), ANIMATION_TIMER_ID);
+                    let _ = SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None);
+                    update_animation_frame(hwnd);
+                }
+            }
+        }
+        return LRESULT(0);
     }
 
     match message {
@@ -572,11 +605,11 @@ pub fn run() -> windows::core::Result<()> {
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         render_frame(hwnd);
-        let interval_ms = ANIMATION_PLAYER
+        ANIMATION_INTERVAL_MS = ANIMATION_PLAYER
             .as_ref()
             .map(|player| player.frame_interval().as_millis().clamp(1, u128::from(u32::MAX)) as u32)
             .unwrap_or(33);
-        if SetTimer(Some(hwnd), ANIMATION_TIMER_ID, interval_ms, None).unwrap_or(0) == 0 {
+        if SetTimer(Some(hwnd), ANIMATION_TIMER_ID, ANIMATION_INTERVAL_MS, None).unwrap_or(0) == 0 {
             eprintln!("无法启动动画定时器，当前壁纸将保持首帧显示。");
         }
 
