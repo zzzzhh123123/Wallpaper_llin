@@ -53,6 +53,40 @@ impl AnimationPlayer {
         &self.document
     }
 
+    /// Reload the saved animation document and restart its clock at time zero.
+    /// This is intended for the desktop renderer's configuration-refresh path.
+    pub fn reload(&mut self, project_root: &Path) {
+        let path = project_root.join("config").join("animation.json");
+        let document = match fs::read_to_string(&path) {
+            Ok(json) => match AnimationDocument::from_json(&json) {
+                Ok(document) => document,
+                Err(error) => {
+                    eprintln!("动画配置无效，保留当前动画：{error}");
+                    return;
+                }
+            },
+            Err(error) => {
+                eprintln!("无法重新读取动画配置，保留当前动画：{error}");
+                return;
+            }
+        };
+
+        self.document = document;
+        self.started_at = Instant::now();
+        self.paused_at = None;
+        self.paused_total = Duration::ZERO;
+    }
+
+    /// Evaluate a layer at an explicit elapsed time using the document's loop mode.
+    pub fn state_at_elapsed(
+        &self,
+        manifest_key: &str,
+        elapsed_ms: u64,
+        base: LayerState,
+    ) -> LayerState {
+        self.state_for_manifest_key(manifest_key, elapsed_ms, base)
+    }
+
     /// The validated document constrains this to 1..=120 FPS.
     pub fn fps(&self) -> u32 {
         self.document.fps.clamp(1, 120)
@@ -215,6 +249,24 @@ mod tests {
         };
         assert!(player.is_finished());
         assert_eq!(player.timeline_time_ms(), 10);
+    }
+
+    #[test]
+    fn failed_reload_keeps_the_previous_document_and_clock() {
+        let mut player = AnimationPlayer {
+            document: AnimationDocument { duration_ms: 321, ..Default::default() },
+            started_at: Instant::now() - Duration::from_millis(25),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        let before = player.elapsed_ms();
+        let root = std::env::temp_dir().join(format!(
+            "rustwallpaper-missing-config-{}",
+            std::process::id()
+        ));
+        player.reload(&root);
+        assert_eq!(player.document().duration_ms, 321);
+        assert!(player.elapsed_ms() >= before);
     }
 
     #[test]
