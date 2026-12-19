@@ -108,14 +108,18 @@ impl AnimationPlayer {
         elapsed_ms: u64,
         base: LayerState,
     ) -> LayerState {
-        let normalized = manifest_key.replace('\\', "/").to_lowercase();
-        let layer_id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
+        let layer_id = stable_layer_id(manifest_key);
         self.document.evaluate_layer(&layer_id, elapsed_ms, base)
     }
 
     pub fn current_state(&self, manifest_key: &str, base: LayerState) -> LayerState {
         self.state_for_manifest_key(manifest_key, self.elapsed_ms(), base)
     }
+}
+
+fn stable_layer_id(manifest_key: &str) -> String {
+    let normalized = manifest_key.replace('\\', "/").to_lowercase();
+    format!("layer_{:016x}", stable_hash(normalized.as_bytes()))
 }
 
 fn stable_hash(bytes: &[u8]) -> u64 {
@@ -134,9 +138,10 @@ mod tests {
 
     #[test]
     fn stable_id_matches_editor_path_normalization() {
-        let lower = stable_hash(b"assets/character.png");
-        let upper = stable_hash(b"assets/character.png");
-        assert_eq!(lower, upper);
+        assert_eq!(
+            stable_layer_id("ASSETS\\CHARACTER.PNG"),
+            stable_layer_id("assets/character.png")
+        );
         let player = AnimationPlayer {
             document: AnimationDocument::default(),
             started_at: Instant::now(),
@@ -154,8 +159,7 @@ mod tests {
     #[test]
     fn manifest_key_resolves_the_editor_track_id() {
         let key = "assets/character.png";
-        let normalized = key.replace('\\', "/").to_lowercase();
-        let id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
+        let id = stable_layer_id(key);
         let document = AnimationDocument {
             tracks: vec![LayerTrack {
                 layer_id: id,
