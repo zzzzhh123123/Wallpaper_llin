@@ -1,0 +1,28 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - feature/rustwallpaper-tray-timeline-reopen
+  pull_request:
+    branches:
+      - feature/rustwallpaper-tray-timeline-reopen
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --all-targets
+      - name: Build release
+        run: cargo build --release
