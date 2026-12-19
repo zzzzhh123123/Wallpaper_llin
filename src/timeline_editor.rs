@@ -4,6 +4,14 @@ use crate::animation::{
 use crate::image_decode::load_preview_rgba;
 use eframe::egui;
 use rfd::FileDialog;
+#[cfg(windows)]
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW},
+    },
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -207,7 +215,10 @@ impl TimelineEditor {
                 let path = self.root.join("config").join("animation.json");
                 self.status = match self.save_layers() {
                     Ok(()) => match atomic_write(&path, json.as_bytes()) {
-                        Ok(()) => format!("动画与图层配置已保存：{}", path.display()),
+                        Ok(()) => {
+                            notify_desktop_player_refresh();
+                            format!("动画与图层配置已保存，并已通知桌面播放器刷新：{}", path.display())
+                        }
                         Err(e) => format!("图层配置已保存，但动画配置保存失败：{e}"),
                     },
                     Err(e) => format!("保存图层配置失败：{e}"),
@@ -1016,6 +1027,29 @@ impl eframe::App for TimelineEditor {
         });
     }
 }
+
+/// Notify the separate desktop-player process after a successful editor save.
+#[cfg(windows)]
+fn notify_desktop_player_refresh() {
+    use crate::system::tray::PLAYER_REFRESH_MESSAGE;
+    let title: Vec<u16> = "RustWallpaper - Desktop Wallpaper"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(None, PCWSTR(title.as_ptr())) {
+            let _ = PostMessageW(
+                Some(hwnd),
+                PLAYER_REFRESH_MESSAGE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn notify_desktop_player_refresh() {}
 
 /// Replace a configuration file through a sibling temporary file so the
 /// running desktop player never observes a partially-written JSON or manifest.
