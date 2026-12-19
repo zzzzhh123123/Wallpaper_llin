@@ -53,6 +53,27 @@ impl AnimationPlayer {
         &self.document
     }
 
+    /// The validated document constrains this to 1..=120 FPS.
+    pub fn fps(&self) -> u32 {
+        self.document.fps.clamp(1, 120)
+    }
+
+    /// Minimum spacing between rendered animation frames.
+    pub fn frame_interval(&self) -> Duration {
+        Duration::from_nanos(1_000_000_000_u64 / u64::from(self.fps()))
+    }
+
+    /// Once-mode playback is complete after reaching the document duration.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.document.loop_mode, crate::animation::LoopMode::Once)
+            && self.elapsed_ms() >= self.document.duration_ms
+    }
+
+    /// Current timeline position after applying Loop / Once / PingPong rules.
+    pub fn timeline_time_ms(&self) -> u64 {
+        self.document.timeline_time(self.elapsed_ms())
+    }
+
     /// Pause the animation clock without changing its current timeline position.
     pub fn pause(&mut self) {
         if self.paused_at.is_none() {
@@ -161,6 +182,35 @@ mod tests {
         };
         let state = player.state_for_manifest_key(key, 500, LayerState::default());
         assert_eq!(state.x, 60.0);
+    }
+
+    #[test]
+    fn frame_rate_is_clamped_and_exposes_a_stable_interval() {
+        let mut document = AnimationDocument::default();
+        document.fps = 60;
+        let player = AnimationPlayer {
+            document,
+            started_at: Instant::now(),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        assert_eq!(player.fps(), 60);
+        assert_eq!(player.frame_interval(), Duration::from_nanos(16_666_666));
+    }
+
+    #[test]
+    fn once_mode_reports_completion_at_duration() {
+        let mut document = AnimationDocument::default();
+        document.loop_mode = crate::animation::LoopMode::Once;
+        document.duration_ms = 10;
+        let player = AnimationPlayer {
+            document,
+            started_at: Instant::now() - Duration::from_millis(20),
+            paused_at: None,
+            paused_total: Duration::ZERO,
+        };
+        assert!(player.is_finished());
+        assert_eq!(player.timeline_time_ms(), 10);
     }
 
     #[test]
