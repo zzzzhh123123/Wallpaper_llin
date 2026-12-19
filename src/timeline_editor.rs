@@ -519,35 +519,24 @@ impl TimelineEditor {
 
         for index in 0..self.layers.len() {
             let layer = self.layers[index].clone();
-            let state = states[index].clone();
-            let (size, center, uv) = if index == 0 {
-                let aspect =
-                    layer.source_size[0].max(1) as f32 / layer.source_size[1].max(1) as f32;
-                let canvas_aspect = 1920.0 / 1080.0;
-                let uv = if aspect > canvas_aspect {
-                    let visible = canvas_aspect / aspect;
-                    let left = (1.0 - visible) * 0.5;
-                    egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(left + visible, 1.0))
-                } else {
-                    let visible = aspect / canvas_aspect;
-                    let top = (1.0 - visible) * 0.5;
-                    egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, top + visible))
-                };
-                (
-                    canvas.size() * state.scale,
-                    canvas.center() + egui::vec2(state.x * sx, state.y * sy),
-                    uv,
-                )
-            } else {
-                let w = layer.source_size[0] as f32;
-                let h = layer.source_size[1] as f32;
-                (
-                    egui::vec2(w * sx, h * sy) * state.scale,
-                    canvas.min + egui::vec2((state.x + w * 0.5) * sx, (state.y + h * 0.5) * sy),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                )
+            let mut state = states[index];
+            let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            let layer_size = || {
+                egui::vec2(
+                    layer.source_size[0] as f32 * sx,
+                    layer.source_size[1] as f32 * sy,
+                ) * state.scale
             };
-            let rect = egui::Rect::from_center_size(center, size);
+            let layer_center = || {
+                canvas.min
+                    + egui::vec2(
+                        (state.x + layer.source_size[0] as f32 * 0.5) * sx,
+                        (state.y + layer.source_size[1] as f32 * 0.5) * sy,
+                    )
+            };
+            let mut size = layer_size();
+            let mut center = layer_center();
+            let mut rect = egui::Rect::from_center_size(center, size);
             let is_selected = self.layer == index && self.proposal.is_none();
             if self.proposal.is_none() && state.visible {
                 let response = ui.interact(
@@ -571,14 +560,20 @@ impl TimelineEditor {
                     {
                         if drag_index == index {
                             let delta = pointer - start_pointer;
-                            states[index] = translate_layer_from_pointer(start_state, delta, sx, sy);
-                            self.write_state_at_playhead(index, states[index]);
+                            state = translate_layer_from_pointer(start_state, delta, sx, sy);
+                            states[index] = state;
+                            self.write_state_at_playhead(index, state);
                         }
                     }
                 }
                 if response.drag_stopped() {
                     self.drag_start = None;
                 }
+                // Recalculate geometry from the newly updated state in this same frame.
+                // This prevents the preview from visually trailing behind the pointer.
+                size = layer_size();
+                center = layer_center();
+                rect = egui::Rect::from_center_size(center, size);
             }
             if state.visible && state.opacity > 0.0 {
                 if let Some(texture) = layer.texture.as_ref() {
