@@ -88,8 +88,7 @@ pub struct AnimatedScene {
 }
 
 impl AnimatedScene {
-    /// Render one frame without decoding source files again. Rotation is left
-    /// for the future GPU quad renderer.
+    /// Render one frame without decoding source files again.
     pub fn compose_frame(
         &self,
         states: &[crate::animation::LayerState],
@@ -134,10 +133,69 @@ impl AnimatedScene {
             let y = if state.y.is_finite() {
                 (f64::from(state.y) * self.design_scale).round() as i64
             } else { 0 };
-            imageops::overlay(&mut canvas, &image, x, y);
+            let rotation = if state.rotation_deg.is_finite() {
+                state.rotation_deg.to_radians()
+            } else {
+                0.0
+            };
+            if rotation.abs() > 0.0001 {
+                let original_width = image.width();
+                let original_height = image.height();
+                image = rotate_rgba(&image, rotation);
+                // Keep the layer anchored by its center, matching the editor canvas.
+                let center_offset_x =
+                    (i64::from(image.width()) - i64::from(original_width)) / 2;
+                let center_offset_y =
+                    (i64::from(image.height()) - i64::from(original_height)) / 2;
+                imageops::overlay(
+                    &mut canvas,
+                    &image,
+                    x - center_offset_x,
+                    y - center_offset_y,
+                );
+            } else {
+                imageops::overlay(&mut canvas, &image, x, y);
+            }
         }
         Ok(canvas)
     }
+}
+
+/// Rotate an RGBA layer around its center using inverse nearest-neighbor
+/// sampling. Transparent pixels outside the source remain transparent.
+fn rotate_rgba(source: &RgbaImage, angle: f32) -> RgbaImage {
+    let (sin, cos) = angle.sin_cos();
+    let width = source.width() as f32;
+    let height = source.height() as f32;
+    let output_width = (width * cos.abs() + height * sin.abs()).ceil().max(1.0) as u32;
+    let output_height = (height * cos.abs() + width * sin.abs()).ceil().max(1.0) as u32;
+
+    // A rotation must not turn a valid layer into an unbounded allocation.
+    if u64::from(output_width) * u64::from(output_height) > MAX_LAYER_PIXELS {
+        return source.clone();
+    }
+
+    let mut output = RgbaImage::new(output_width, output_height);
+    let source_center_x = (width - 1.0) * 0.5;
+    let source_center_y = (height - 1.0) * 0.5;
+    let output_center_x = (output_width as f32 - 1.0) * 0.5;
+    let output_center_y = (output_height as f32 - 1.0) * 0.5;
+
+    for y in 0..output_height {
+        for x in 0..output_width {
+            let dx = x as f32 - output_center_x;
+            let dy = y as f32 - output_center_y;
+            // Inverse of the editor's clockwise-positive screen-space rotation.
+            let source_x = dx * cos + dy * sin + source_center_x;
+            let source_y = -dx * sin + dy * cos + source_center_y;
+            let sx = source_x.round() as i64;
+            let sy = source_y.round() as i64;
+            if sx >= 0 && sy >= 0 && sx < i64::from(source.width()) && sy < i64::from(source.height()) {
+                output.put_pixel(x, y, *source.get_pixel(sx as u32, sy as u32));
+            }
+        }
+    }
+    output
 }
 
 impl ImageScene {
@@ -376,6 +434,17 @@ mod tests {
         }]).expect("compose frame");
         assert_eq!(frame.get_pixel(4, 6).0, [255, 0, 0, 255]);
         assert_eq!(frame.get_pixel(2, 3).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rotation_expands_layer_bounds_and_preserves_pixels() {
+        let mut source = RgbaImage::new(2, 1);
+        source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        source.put_pixel(1, 0, Rgba([0, 255, 0, 255]));
+        let rotated = rotate_rgba(&source, std::f32::consts::FRAC_PI_2);
+        assert_eq!((rotated.width(), rotated.height()), (1, 2));
+        assert_eq!(rotated.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(rotated.get_pixel(0, 1).0, [0, 255, 0, 255]);
     }
 
     #[test]
