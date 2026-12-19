@@ -216,8 +216,12 @@ impl TimelineEditor {
                 self.status = match self.save_layers() {
                     Ok(()) => match atomic_write(&path, json.as_bytes()) {
                         Ok(()) => {
-                            notify_desktop_player_refresh();
-                            format!("动画与图层配置已保存，并已通知桌面播放器刷新：{}", path.display())
+                            let refresh_status = if notify_desktop_player_refresh() {
+                                "桌面播放器已收到刷新通知"
+                            } else {
+                                "桌面播放器未运行或未能收到通知；下次启动将读取已保存配置"
+                            };
+                            format!("动画与图层配置已保存；{}：{}", refresh_status, path.display())
                         }
                         Err(e) => format!("图层配置已保存，但动画配置保存失败：{e}"),
                     },
@@ -1030,26 +1034,30 @@ impl eframe::App for TimelineEditor {
 
 /// Notify the separate desktop-player process after a successful editor save.
 #[cfg(windows)]
-fn notify_desktop_player_refresh() {
+fn notify_desktop_player_refresh() -> bool {
     use crate::system::tray::PLAYER_REFRESH_MESSAGE;
     let title: Vec<u16> = "RustWallpaper - Desktop Wallpaper"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        if let Ok(hwnd) = FindWindowW(None, PCWSTR(title.as_ptr())) {
-            let _ = PostMessageW(
+        match FindWindowW(None, PCWSTR(title.as_ptr())) {
+            Ok(hwnd) => PostMessageW(
                 Some(hwnd),
                 PLAYER_REFRESH_MESSAGE,
                 WPARAM(0),
                 LPARAM(0),
-            );
+            )
+            .is_ok(),
+            Err(_) => false,
         }
     }
 }
 
 #[cfg(not(windows))]
-fn notify_desktop_player_refresh() {}
+fn notify_desktop_player_refresh() -> bool {
+    false
+}
 
 /// Replace a configuration file through a sibling temporary file so the
 /// running desktop player never observes a partially-written JSON or manifest.
