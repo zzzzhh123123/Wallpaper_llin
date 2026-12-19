@@ -32,7 +32,7 @@ pub struct TimelineEditor {
     playhead: u64,
     playing: bool,
     last_tick: Instant,
-    drag_start: Option<(usize, egui::Pos2, LayerState)>,
+    drag_start: Option<(usize, egui::Pos2, LayerState, egui::Vec2)>,
     resize_start: Option<(usize, egui::Pos2, f32)>,
     status: String,
 }
@@ -544,17 +544,28 @@ impl TimelineEditor {
                 }
                 if response.drag_started() {
                     self.playing = false;
-                    self.drag_start = response
-                        .interact_pointer_pos()
-                        .map(|pointer| (index, pointer, states[index]));
+                    self.drag_start = response.interact_pointer_pos().map(|pointer| {
+                        // Preserve the exact point grabbed inside the image. Using only
+                        // pointer delta makes the layer jump whenever the pointer is not
+                        // initially at the image center.
+                        let grab_offset = pointer - center;
+                        (index, pointer, states[index], grab_offset)
+                    });
                 }
                 if response.dragged() {
-                    if let (Some((drag_index, start_pointer, start_state)), Some(pointer)) =
+                    if let (Some((drag_index, _start_pointer, start_state, grab_offset)), Some(pointer)) =
                         (self.drag_start, response.interact_pointer_pos())
                     {
                         if drag_index == index {
-                            let delta = pointer - start_pointer;
-                            state = translate_layer_from_pointer(start_state, delta, sx, sy);
+                            let desired_center = pointer - grab_offset;
+                            state = position_layer_from_center(
+                                start_state,
+                                desired_center,
+                                canvas.min,
+                                layer.source_size,
+                                sx,
+                                sy,
+                            );
                             states[index] = state;
                             self.write_state_at_playhead(index, state);
                         }
@@ -701,6 +712,29 @@ impl TimelineEditor {
             });
             ui.separator();
         }
+    }
+}
+
+fn position_layer_from_center(
+    start: LayerState,
+    center: egui::Pos2,
+    canvas_min: egui::Pos2,
+    source_size: [u32; 2],
+    scale_x: f32,
+    scale_y: f32,
+) -> LayerState {
+    if !scale_x.is_finite()
+        || !scale_y.is_finite()
+        || scale_x <= 0.0
+        || scale_y <= 0.0
+    {
+        return start;
+    }
+
+    LayerState {
+        x: (center.x - canvas_min.x) / scale_x - source_size[0] as f32 * 0.5,
+        y: (center.y - canvas_min.y) / scale_y - source_size[1] as f32 * 0.5,
+        ..start
     }
 }
 
