@@ -83,6 +83,7 @@ pub struct ImageScene {
 pub struct AnimatedScene {
     width: u32,
     height: u32,
+    design_scale: f64,
     layers: Vec<(RgbaImage, f32)>,
 }
 
@@ -127,8 +128,12 @@ impl AnimatedScene {
                     pixel.0[3] = (u16::from(pixel.0[3]) * u16::from(alpha) / 255) as u8;
                 }
             }
-            let x = if state.x.is_finite() { state.x as i64 } else { 0 };
-            let y = if state.y.is_finite() { state.y as i64 } else { 0 };
+            let x = if state.x.is_finite() {
+                (f64::from(state.x) * self.design_scale).round() as i64
+            } else { 0 };
+            let y = if state.y.is_finite() {
+                (f64::from(state.y) * self.design_scale).round() as i64
+            } else { 0 };
             imageops::overlay(&mut canvas, &image, x, y);
         }
         Ok(canvas)
@@ -283,7 +288,12 @@ impl ImageScene {
             let h = (dh * factor).round().max(1.0) as u32;
             layers.push((Self::decode_scaled_layer(&layer.source, w, h)?, layer.scale));
         }
-        Ok(AnimatedScene { width: self.width, height: self.height, layers })
+        Ok(AnimatedScene {
+            width: self.width,
+            height: self.height,
+            design_scale,
+            layers,
+        })
     }
 
     pub fn compose(&self) -> ImageResult<RgbaImage> {
@@ -348,6 +358,36 @@ impl ImageScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animated_frame_scales_design_coordinates_to_render_resolution() {
+        let mut source = RgbaImage::new(1, 1);
+        source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        let scene = AnimatedScene {
+            width: 3840,
+            height: 2160,
+            design_scale: 2.0,
+            layers: vec![(source, 1.0)],
+        };
+        let frame = scene.compose_frame(&[crate::animation::LayerState {
+            x: 2.0,
+            y: 3.0,
+            ..Default::default()
+        }]).expect("compose frame");
+        assert_eq!(frame.get_pixel(4, 6).0, [255, 0, 0, 255]);
+        assert_eq!(frame.get_pixel(2, 3).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn animated_frame_rejects_mismatched_layer_state_count() {
+        let scene = AnimatedScene {
+            width: 2,
+            height: 2,
+            design_scale: 1.0,
+            layers: vec![],
+        };
+        assert!(scene.compose_frame(&[crate::animation::LayerState::default()]).is_err());
+    }
 
     #[test]
     fn scene_starts_with_requested_dimensions_and_no_layers() {
