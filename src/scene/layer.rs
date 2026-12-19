@@ -196,7 +196,7 @@ impl ImageScene {
         let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
             .min(self.height as f64 / DESIGN_HEIGHT as f64);
 
-        for (index, layer) in self.layers.iter().enumerate() {
+        for layer in &self.layers {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
@@ -209,57 +209,30 @@ impl ImageScene {
                 )));
             }
 
-            // Only manifest entry zero is the background. Decode it at the
-            // required cover size, then crop the center to the output canvas.
-            // This avoids materializing the full-resolution source image.
-            let mut image = if index == 0 {
-                let (decode_width, decode_height) = Self::cover_dimensions(
-                    source_width,
-                    source_height,
-                    self.width,
-                    self.height,
-                );
-                let pixels = u64::from(decode_width) * u64::from(decode_height);
-                if pixels > MAX_LAYER_PIXELS
-                    || decode_width > MAX_LAYER_DIMENSION
-                    || decode_height > MAX_LAYER_DIMENSION
-                {
-                    return Err(ImageError::IoError(IoError::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "背景图按当前画布比例缩放后仍过大：{} × {}。请先裁剪极端长宽比图片。",
-                            decode_width, decode_height
-                        ),
-                    )));
-                }
+            // Every layer, including the first one, uses the same sizing and
+            // positioning rules. Layer order controls compositing only; it does
+            // not grant the bottom layer any background-only behavior.
+            let desired_width =
+                (source_width as f64 * design_scale * f64::from(layer.scale))
+                    .round()
+                    .max(1.0);
+            let desired_height =
+                (source_height as f64 * design_scale * f64::from(layer.scale))
+                    .round()
+                    .max(1.0);
 
-                let decoded =
-                    Self::decode_scaled_layer(&layer.source, decode_width, decode_height)?;
-                let crop_x = (decoded.width() - self.width) / 2;
-                let crop_y = (decoded.height() - self.height) / 2;
-                imageops::crop_imm(&decoded, crop_x, crop_y, self.width, self.height).to_image()
-            } else {
-                let desired_width =
-                    (source_width as f64 * design_scale * f64::from(layer.scale))
-                        .round()
-                        .max(1.0);
-                let desired_height =
-                    (source_height as f64 * design_scale * f64::from(layer.scale))
-                        .round()
-                        .max(1.0);
+            // Bound decoded output memory before asking WIC to scale.
+            let pixel_count = desired_width * desired_height;
+            let memory_scale = (MAX_LAYER_PIXELS as f64 / pixel_count).sqrt().min(1.0);
+            let dimension_scale = (MAX_LAYER_DIMENSION as f64 / desired_width)
+                .min(MAX_LAYER_DIMENSION as f64 / desired_height)
+                .min(1.0);
+            let resize_scale = memory_scale.min(dimension_scale);
+            let target_width = (desired_width * resize_scale).round().max(1.0) as u32;
+            let target_height = (desired_height * resize_scale).round().max(1.0) as u32;
 
-                // Bound decoded output memory before asking WIC to scale.
-                let pixel_count = desired_width * desired_height;
-                let memory_scale = (MAX_LAYER_PIXELS as f64 / pixel_count).sqrt().min(1.0);
-                let dimension_scale = (MAX_LAYER_DIMENSION as f64 / desired_width)
-                    .min(MAX_LAYER_DIMENSION as f64 / desired_height)
-                    .min(1.0);
-                let resize_scale = memory_scale.min(dimension_scale);
-                let target_width = (desired_width * resize_scale).round().max(1.0) as u32;
-                let target_height = (desired_height * resize_scale).round().max(1.0) as u32;
-
-                Self::decode_scaled_layer(&layer.source, target_width, target_height)?
-            };
+            let mut image =
+                Self::decode_scaled_layer(&layer.source, target_width, target_height)?;
 
             if layer.opacity < 255 {
                 for pixel in image.pixels_mut() {
