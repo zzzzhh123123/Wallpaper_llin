@@ -517,7 +517,7 @@ impl TimelineEditor {
             .map(|l| preview_doc.evaluate_layer(&l.id, time, l.base))
             .collect::<Vec<_>>();
 
-        for index in 0..self.layers.len() {
+        for index in (0..self.layers.len()).rev() {
             let layer = self.layers[index].clone();
             let mut state = states[index];
             let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
