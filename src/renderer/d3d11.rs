@@ -1,6 +1,6 @@
 #![allow(static_mut_refs)]
 
-use std::{collections::VecDeque, ffi::c_void, path::Path};
+use std::{collections::VecDeque, ffi::c_void, path::{Path, PathBuf}};
 
 use image::RgbaImage;
 
@@ -537,13 +537,16 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-pub fn run() -> windows::core::Result<()> {
+pub fn run() -> windows::core::Result<()> { run_with_root(None) }
+
+pub fn run_with_root(project_root: Option<PathBuf>) -> windows::core::Result<()> {
     println!("==================================");
     println!("       RustWallpaper");
     println!("       D3D11 Desktop Wallpaper");
     println!("==================================");
 
-    let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let project_root = project_root.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let image_path = project_root
         .join("assets")
         .join("wallpaper")
         .join("image.png");
@@ -642,10 +645,9 @@ pub fn run() -> windows::core::Result<()> {
 
         // 优先加载与当前配置匹配的完整帧缓存。缓存可用时，即使原始图片丢失，
         // 也能先启动播放；缓存缺帧时再尝试使用原始素材实时合成。
-        let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let animation_player = AnimationPlayer::load(project_root);
+        let animation_player = AnimationPlayer::load(&project_root);
         let mut active_cache = crate::frame_cache::load_active_frame_cache(
-            project_root,
+            &project_root,
             render_width,
             render_height,
             animation_player.document(),
@@ -659,7 +661,7 @@ pub fn run() -> windows::core::Result<()> {
         let manifest_path = project_root.join("config").join("layers.txt");
         let scene_result = if manifest_path.exists() {
             ImageScene::from_manifest(
-                render_width, render_height, &manifest_path, project_root,
+                render_width, render_height, &manifest_path, &project_root,
             )
         } else {
             let mut fallback = ImageScene::new(render_width, render_height);
