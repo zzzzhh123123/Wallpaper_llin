@@ -87,7 +87,7 @@ impl AnimationPlayer {
         elapsed_ms: u64,
         base: LayerState,
     ) -> LayerState {
-        let normalized = manifest_key.replace('\\\\', "/").to_lowercase();
+        let normalized = manifest_key.replace('\\', "/").to_lowercase();
         let layer_id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
         self.document.evaluate_layer(&layer_id, elapsed_ms, base)
     }
@@ -123,7 +123,7 @@ mod tests {
             paused_total: Duration::ZERO,
         };
         let state = player.state_for_manifest_key(
-            "ASSETS\\\\CHARACTER.PNG",
+            "ASSETS\CHARACTER.PNG",
             0,
             LayerState::default(),
         );
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn manifest_key_resolves_the_editor_track_id() {
         let key = "assets/character.png";
-        let normalized = key.replace('\\\\', "/").to_lowercase();
+        let normalized = key.replace('\\', "/").to_lowercase();
         let id = format!("layer_{:016x}", stable_hash(normalized.as_bytes()));
         let document = AnimationDocument {
             tracks: vec![LayerTrack {
