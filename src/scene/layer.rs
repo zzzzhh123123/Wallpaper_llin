@@ -77,6 +77,64 @@ pub struct ImageScene {
     pub layers: Vec<ImageLayer>,
 }
 
+
+/// A scene whose source images have been decoded once for animated playback.
+#[derive(Debug, Clone)]
+pub struct AnimatedScene {
+    width: u32,
+    height: u32,
+    layers: Vec<(RgbaImage, f32)>,
+}
+
+impl AnimatedScene {
+    /// Render one frame without decoding source files again. Rotation is left
+    /// for the future GPU quad renderer.
+    pub fn compose_frame(
+        &self,
+        states: &[crate::animation::LayerState],
+    ) -> ImageResult<RgbaImage> {
+        if states.len() != self.layers.len() {
+            return Err(ImageError::IoError(IoError::new(
+                ErrorKind::InvalidInput,
+                "动画状态数量与图层数量不一致。",
+            )));
+        }
+        let mut canvas = RgbaImage::from_pixel(
+            self.width, self.height, Rgba([0, 0, 0, 255]),
+        );
+        for ((cached, base_scale), state) in self.layers.iter().zip(states).rev() {
+            if !state.visible || !state.opacity.is_finite()
+                || state.opacity <= 0.0 || !state.scale.is_finite()
+                || state.scale <= 0.0
+            {
+                continue;
+            }
+            let factor = (state.scale / *base_scale).clamp(0.02, 8.0);
+            let w = (cached.width() as f64 * f64::from(factor))
+                .round().clamp(1.0, 16_384.0) as u32;
+            let h = (cached.height() as f64 * f64::from(factor))
+                .round().clamp(1.0, 16_384.0) as u32;
+            if u64::from(w) * u64::from(h) > 40_000_000 { continue; }
+            let mut image = if w == cached.width() && h == cached.height() {
+                cached.clone()
+            } else {
+                imageops::resize(cached, w, h, imageops::FilterType::Triangle)
+            };
+            let alpha = (state.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+            if alpha == 0 { continue; }
+            if alpha < 255 {
+                for pixel in image.pixels_mut() {
+                    pixel.0[3] = (u16::from(pixel.0[3]) * u16::from(alpha) / 255) as u8;
+                }
+            }
+            let x = if state.x.is_finite() { state.x as i64 } else { 0 };
+            let y = if state.y.is_finite() { state.y as i64 } else { 0 };
+            imageops::overlay(&mut canvas, &image, x, y);
+        }
+        Ok(canvas)
+    }
+}
+
 impl ImageScene {
     pub fn new(width: u32, height: u32) -> Self {
         Self { width, height, layers: Vec::new() }
@@ -200,6 +258,32 @@ impl ImageScene {
             (source_width as f64 * scale).ceil().max(target_width as f64) as u32,
             (source_height as f64 * scale).ceil().max(target_height as f64) as u32,
         )
+    }
+
+
+    /// Decode each source layer once, retaining the pixels for subsequent frames.
+    pub fn prepare_animated(&self) -> ImageResult<AnimatedScene> {
+        let design_scale = (self.width as f64 / DESIGN_WIDTH as f64)
+            .min(self.height as f64 / DESIGN_HEIGHT as f64);
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let (sw, sh) = image::image_dimensions(&layer.source)?;
+            if sw == 0 || sh == 0 {
+                return Err(ImageError::IoError(IoError::new(
+                    ErrorKind::InvalidData, "图片尺寸无效。",
+                )));
+            }
+            let dw = (sw as f64 * design_scale * f64::from(layer.scale)).round().max(1.0);
+            let dh = (sh as f64 * design_scale * f64::from(layer.scale)).round().max(1.0);
+            let memory = (MAX_LAYER_PIXELS as f64 / (dw * dh)).sqrt().min(1.0);
+            let dimension = (MAX_LAYER_DIMENSION as f64 / dw)
+                .min(MAX_LAYER_DIMENSION as f64 / dh).min(1.0);
+            let factor = memory.min(dimension);
+            let w = (dw * factor).round().max(1.0) as u32;
+            let h = (dh * factor).round().max(1.0) as u32;
+            layers.push((Self::decode_scaled_layer(&layer.source, w, h)?, layer.scale));
+        }
+        Ok(AnimatedScene { width: self.width, height: self.height, layers })
     }
 
     pub fn compose(&self) -> ImageResult<RgbaImage> {
